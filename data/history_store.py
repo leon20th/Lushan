@@ -22,7 +22,7 @@ from RegimeFramework.regime_models.regime_denoise_notrade_multitask_conformer_ma
 	DEFAULT_PPO_MODEL_KEY,
 	normalize_ppo_model_key,
 )
-from utils.log_util import get_logger
+from AshareData.utils.log_util import get_logger
 
 logger = get_logger("Lushan.history_store")
 

@@ -21,7 +21,7 @@ def next_trade_date_str(latest_yyyymmdd: str) -> str:
 	if not latest_yyyymmdd:
 		return datetime.now().strftime("%Y%m%d")
 	try:
-		from utils.exchanges_utils.a_open import get_next_trade_date
+		from AshareData.utils.exchanges_utils.a_open import get_next_trade_date
 		next_date = get_next_trade_date(start_date=latest_yyyymmdd)
 		return next_date or latest_yyyymmdd
 	except Exception:

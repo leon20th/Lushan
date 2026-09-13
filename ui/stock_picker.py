@@ -21,7 +21,7 @@ from Lushan.ui.dialogs import (
     create_styled_dialog,
     finalize_styled_dialog,
 )
-from utils.exchanges_utils.stock_utils import (
+from AshareData.utils.exchanges_utils.stock_utils import (
     StockSearchRecord,
     filter_stock_search_records,
     list_stock_search_records,

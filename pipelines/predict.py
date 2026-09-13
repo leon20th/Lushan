@@ -27,7 +27,7 @@ from RegimeFramework.regime_models.regime_denoise_notrade_multitask_conformer_ma
 	single_stock_model_keys,
 )
 
-from utils.log_util import get_logger
+from AshareData.utils.log_util import get_logger
 from Lushan.pipelines.data import STATE_SEQ_LEN
 
 logger = get_logger("Lushan.pipelines.predict")
@@ -506,7 +506,7 @@ def _portfolio_ledger_to_records(ledger: dict, data,
 	承接轮（ledger["initial"] 非空）：上轮持仓以快照为初值（nav/peak/entry_nav 连续）；
 	prev = 上轮 records 时 history 按窗口起点累计（保留起点前旧条目，trade_count 累加）。
 	"""
-	from utils.exchanges_utils.stock_utils import code_list
+	from AshareData.utils.exchanges_utils.stock_utils import code_list
 	from PPOFramework.kline_model.kline_ppo_model.predict_ppo import ACTION_NAMES
 
 	dates = {int(k): int(v) for k, v in (ledger.get("date_of_di") or {}).items()}
@@ -676,7 +676,7 @@ def run_live_prediction_portfolio(machine, store, data, model_key: str,
 	prev_book = prev_meta.get("book_end") or {}
 	initial_book = None
 	if prev_book.get("accounts"):
-		from utils.exchanges_utils.stock_utils import code_list
+		from AshareData.utils.exchanges_utils.stock_utils import code_list
 		prev_end_int = str(prev_book.get("date") or "").replace("-", "")
 		if prev_end_int and start_int > prev_end_int:
 			accts = {}
@@ -721,7 +721,7 @@ def run_live_prediction_portfolio(machine, store, data, model_key: str,
 	be = ledger.get("book_end") or {}
 	if be and not ledger.get("cancelled"):
 		# 末账本快照（code 键）→ store meta，供下一次增量更新承接。
-		from utils.exchanges_utils.stock_utils import code_list
+		from AshareData.utils.exchanges_utils.stock_utils import code_list
 		extra_meta["book_end"] = {
 			"date": int_to_datestr(int(be.get("date") or 0)) if be.get("date") else "",
 			"nav_level": float(be.get("nav_level") or 1.0),

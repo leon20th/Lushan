@@ -10,7 +10,7 @@ from Lushan.ui.theme import CTkColors, FONT_FAMILY, c
 from Lushan.ui.helpers import create_entry, make_primary_button, make_ghost_button
 from Lushan.ui.dialogs import (
 	show_alert, ask_yes_no, create_styled_dialog, finalize_styled_dialog)
-from utils.log_util import get_logger
+from AshareData.utils.log_util import get_logger
 
 logger = get_logger("Lushan.live.table_menu")
 

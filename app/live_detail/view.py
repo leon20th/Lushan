@@ -14,7 +14,7 @@ from Lushan.data.live_store import LiveTradingStore
 from Lushan.data.manager import DataManager
 from Lushan.pipelines.data import compute_seq_len
 from Lushan.ui.theme import CHART_THEMES, CTkColors, FONT_FAMILY, get_current_colors, register_theme_callback, c, current_chart_theme_key
-from utils.log_util import get_logger
+from AshareData.utils.log_util import get_logger
 
 from Lushan.app.live_detail.chart_panel import ChartPanelMixin
 from Lushan.app.live_detail.stock_list import StockListMixin

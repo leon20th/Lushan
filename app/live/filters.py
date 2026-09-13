@@ -11,7 +11,7 @@ from Lushan.ui.helpers import create_entry, create_pinyin_entry
 from Lushan.ui.dialogs import (
 	show_alert, create_styled_dialog, finalize_styled_dialog)
 from Lushan.ui.stock_picker import open_stock_picker_dialog
-from utils.log_util import get_logger
+from AshareData.utils.log_util import get_logger
 from Lushan.app.live.common import (
 	FILTER_COLUMN_TYPES)
 

@@ -9,7 +9,7 @@ import threading
 from Lushan.ui.theme import CTkColors
 from Lushan.ui.dialogs import (
 	show_alert, ask_date_range)
-from utils.log_util import get_logger
+from AshareData.utils.log_util import get_logger
 from Lushan.pipelines.predict import (
 	int_to_datestr, run_live_prediction, run_live_prediction_portfolio)
 

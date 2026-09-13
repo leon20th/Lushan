@@ -5,7 +5,7 @@
 #   用法:  zsh Lushan/scripts/run_ppo_data_sync.sh [--force]
 #
 # 背景（2026-09-12 接入 LoaderPPO 实盘时确认）：
-#   - RegimeFramework/dataset/kline_data 是 PPOFramework/dataset/kline_data 的时间超集
+#   - RegimeFramework/dataset/kline_data 是 AshareData/dataset/kline_data 的时间超集
 #     （同起点 2020-01-02、重叠段逐字节相同、同 5183 文件）→ 整目录追加安全。
 #   - scrap xlsx（涨停/跌停/龙虎）两边同名文件可能内容不同（Regime 侧回补更正过，
 #     如 20260827）。默认只拷 PPO 侧缺失的日期文件；重叠且 DIFFER 的文件仅告警，
@@ -15,7 +15,7 @@ set -e
 cd "$(dirname "$0")/../../.."
 PY=${PYTHON_BIN:-/home/leon/tonghuashun/bin/python}
 RG=RegimeFramework/dataset
-PPO=PPOFramework/dataset
+PPO=AshareData/dataset
 FORCE=${1:-}
 
 echo "[sync] kline_data (daily + m15) ..."
@@ -55,5 +55,5 @@ if (( conflict > 0 )) && [[ "$FORCE" != "--force" ]]; then
 fi
 
 echo "[sync] rebuild PPO base_feature (incremental) ..."
-"$PY" PPOFramework/datautils/dataloaders/feature_build/build_all_feature.py
+"$PY" AshareData/datautils/dataloaders/feature_build/build_all_feature.py
 echo "[sync] done."

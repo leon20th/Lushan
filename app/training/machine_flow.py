@@ -7,7 +7,7 @@ import threading
 from Lushan.ui.theme import (
 	CTkColors)
 from Lushan.pipelines.predict import machine_model_label
-from utils.log_util import get_logger
+from AshareData.utils.log_util import get_logger
 
 logger = get_logger("Lushan.training.machine_flow")
 

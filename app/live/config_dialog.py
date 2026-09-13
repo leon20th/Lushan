@@ -15,7 +15,7 @@ from Lushan.data.live_config import (
 from Lushan.ui.theme import CTkColors, FONT_FAMILY
 from Lushan.ui.dialogs import (
     create_styled_dialog, finalize_styled_dialog, show_alert)
-from utils.log_util import get_logger
+from AshareData.utils.log_util import get_logger
 
 logger = get_logger("Lushan.live.config_dialog")
 

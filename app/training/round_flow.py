@@ -8,7 +8,7 @@ import numpy as np
 import pandas as pd
 
 
-from utils.exchanges_utils.stock_utils import stock_code_to_name
+from AshareData.utils.exchanges_utils.stock_utils import stock_code_to_name
 
 from Lushan.services.constants import (
 	INITIAL_BARS,

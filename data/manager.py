@@ -17,7 +17,7 @@ from Lushan.data.live_config import LiveConfigStore
 from Lushan.data.live_store import LiveTradingStore
 from Lushan.data.index.limit_reason_store import LimitReasonStore
 from Lushan.data.watchlist_store import WatchlistStore
-from utils.log_util import get_logger
+from AshareData.utils.log_util import get_logger
 
 logger = get_logger("Lushan.data_manager")
 
@@ -180,7 +180,7 @@ class DataManager:
     get_trade_date_list = get_trade_dates  # 向后兼容别名
 
     def _load_trade_dates(self):
-        from utils.exchanges_utils.a_open import get_trade_date_list
+        from AshareData.utils.exchanges_utils.a_open import get_trade_date_list
         self._trade_dates = sorted(get_trade_date_list())
 
     def build_trade_dates(self):
@@ -300,13 +300,13 @@ class DataManager:
     @staticmethod
     def stock_code_to_name(code: str) -> str:
         """股票代码 → 中文名称（底层有缓存）。"""
-        from utils.exchanges_utils.stock_utils import stock_code_to_name as _fn
+        from AshareData.utils.exchanges_utils.stock_utils import stock_code_to_name as _fn
         return _fn(code)
 
     @staticmethod
     def list_stock_search_records(codes: List[str]) -> list:
         """构建股票搜索记录列表（供 stock_picker 使用）。"""
-        from utils.exchanges_utils.stock_utils import list_stock_search_records as _fn
+        from AshareData.utils.exchanges_utils.stock_utils import list_stock_search_records as _fn
         return _fn(codes)
 
     # ==================================================================

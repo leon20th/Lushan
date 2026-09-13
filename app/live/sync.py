@@ -6,7 +6,7 @@ import os
 
 from Lushan.ui.dialogs import (
 	show_alert, ask_yes_no)
-from utils.log_util import get_logger
+from AshareData.utils.log_util import get_logger
 from Lushan.app.live.common import (
 	_normalize_code)
 from Lushan.data.ths_exchange import (

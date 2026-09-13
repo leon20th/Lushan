@@ -7,7 +7,7 @@ from tkinter import BOTH, LEFT, RIGHT, X, Y, StringVar
 import customtkinter as ctk
 
 from Lushan.ui.theme import CTkColors, FONT_FAMILY, ThemedCanvas, c
-from utils.log_util import get_logger
+from AshareData.utils.log_util import get_logger
 from Lushan.app.live.common import (
 	ACTION_DISPLAY, _ADD_ROW_SENTINEL, _normalize_code)
 

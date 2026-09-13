@@ -11,7 +11,7 @@ from Lushan.ui.theme import CTkColors, FONT_FAMILY, ThemedCanvas, get_current_co
 from Lushan.ui.dialogs import (
 	show_alert)
 from Lushan.ui.stock_picker import open_stock_picker_dialog
-from utils.log_util import get_logger
+from AshareData.utils.log_util import get_logger
 from Lushan.app.live.common import (
 	_normalize_code)
 

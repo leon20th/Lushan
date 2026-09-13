@@ -14,7 +14,7 @@ from Lushan.ui.theme import CTkColors, FONT_FAMILY
 from Lushan.ui.dialogs import (
 	show_alert)
 from Lushan.ui.task_runner import TaskRunner
-from utils.log_util import get_logger
+from AshareData.utils.log_util import get_logger
 
 from Lushan.app.live.common import compute_snapshot_stats
 from Lushan.app.live.filters import LiveFiltersMixin

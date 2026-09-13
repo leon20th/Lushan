@@ -10,7 +10,7 @@ from pathlib import Path
 from typing import List, Optional
 
 from env_setting import ROOT
-from utils.log_util import get_logger
+from AshareData.utils.log_util import get_logger
 
 logger = get_logger("Lushan.watchlist_store")
 

@@ -13,7 +13,7 @@ from matplotlib.figure import Figure
 from Lushan.ui.chart import ChartRenderer
 from Lushan.ui.theme import CHART_THEMES, CTkColors, FONT_FAMILY, ThemedCanvas, ThemedFigureCanvas, c
 from Lushan.ui.dialogs import show_limit_reason
-from utils.log_util import get_logger
+from AshareData.utils.log_util import get_logger
 
 logger = get_logger("Lushan.live_detail.chart_panel")
 

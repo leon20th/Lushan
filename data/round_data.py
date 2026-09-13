@@ -16,7 +16,7 @@ from Lushan.pipelines.data import (
 	build_round_loader,
 )
 
-from utils.exchanges_utils.stock_utils import get_code_with_exchange, stock_code_to_name
+from AshareData.utils.exchanges_utils.stock_utils import get_code_with_exchange, stock_code_to_name
 
 from Lushan.services.constants import INITIAL_BARS, TOTAL_BARS
 

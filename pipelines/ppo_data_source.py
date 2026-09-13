@@ -3,7 +3,7 @@
 """boot_camp 数据源适配层：PPO base_feature 管线 → RL_LIVE_MODEL_PROTOCOL §3.1 批次契约。
 
 2026-09-13 重写（用户要求）：**零绕过统一出口**——
-- 一切批次样本一律经 PPOFramework.model_framework.dataloader.
+- 一切批次样本一律经 AshareData.dataloader.
   build_train_and_val_dataloaders 构建的 val loader 取出（该函数 = 全项目唯一数据出口）；
 - 不再持有 storage 单例、不再自建 Dataset、不再在适配层直读行情 parquet（旧实现三处全部删除）；
   展示快照（看K线 UI）改经统一出口模块的 load_single_stock_kline 快速单文件读（仅展示，不进模型输入）；
@@ -32,10 +32,10 @@ import pandas as pd
 import torch
 
 from env_setting import ROOT
-from utils.exchanges_utils.a_open import get_trade_date_list
-from utils.exchanges_utils.stock_utils import code_list
+from AshareData.utils.exchanges_utils.a_open import get_trade_date_list
+from AshareData.utils.exchanges_utils.stock_utils import code_list
 
-DATA_DIR = f"{ROOT}/PPOFramework/dataset/built_data/base_feature"
+DATA_DIR = f"{ROOT}/AshareData/dataset/built_data/base_feature"
 SEQ_LEN = 60  # §3.1 特征段行数（与 loader 线模型一致）
 
 _TRADE_DATES: Optional[np.ndarray] = None
@@ -84,7 +84,7 @@ def _build_val_loader(codes: List[str], total_rows: int,
 	特征段固定 SEQ_LEN（< total_rows 时），窗口总长 = feature + horizon = total_rows；
 	total_rows ≤ SEQ_LEN+1 时退化为 feature=total-1 / horizon=1（展示表等小窗场景）。
 	"""
-	from PPOFramework.model_framework.dataloader import (
+	from AshareData.dataloader import (
 		KlineDataConfig as PPOConfig, build_train_and_val_dataloaders)
 
 	total = int(total_rows)
@@ -214,7 +214,7 @@ def load_single_stock_kline(
 	纯看K线路径：不构建样本池/不加载 extra 特征表、不做窗口质量过滤；
 	模型输入严禁走此函数（一切样本仍仅经 build_train_and_val_dataloaders）。
 	"""
-	from PPOFramework.model_framework.dataloader import load_single_stock_kline as _fast_kline
+	from AshareData.dataloader import load_single_stock_kline as _fast_kline
 	return _fast_kline(
 		code, seq_len=int(seq_len), last_date=last_date,
 		data_dir=data_dir or DATA_DIR)
