@@ -1,0 +1,746 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""模型预测管线：bootcamp 全部模型预测的唯一入口.
+
+合并自原 services/machine.py（预测器管理 + 单批预测 + 回合缓存）与
+services/live_prediction.py（实盘增量 rollout）：
+- available_machine_model_keys / available_machine_single_stock_keys /
+  available_machine_versions / default_machine_model_key / machine_model_label — 模型列表
+- InferenceConfig / MachineAssistant — 设备与预测器管理、predict_batch、回合预测缓存
+- int_to_datestr / compute_last_trade_return / run_live_prediction — 实盘预测管线
+
+数据获取一律走 pipelines.data（build_predict_loader / STATE_SEQ_LEN），
+本模块不直接依赖 model_framework.dataloader。
+"""
+
+import contextlib
+import queue
+import threading
+from typing import Any, Dict, Optional
+
+from RegimeFramework.regime_models.regime_denoise_notrade_multitask_conformer_macd.predict_ppo_general import (
+	DEFAULT_PPO_MODEL_KEY,
+	available_ppo_model_keys,
+	available_ppo_model_versions,
+	normalize_ppo_model_key,
+	ppo_model_label,
+	single_stock_model_keys,
+)
+
+from utils.log_util import get_logger
+from Lushan.pipelines.data import STATE_SEQ_LEN
+
+logger = get_logger("Lushan.pipelines.predict")
+
+def available_machine_model_keys() -> list[str]:
+	return available_ppo_model_keys()
+
+
+def available_machine_single_stock_keys() -> list[str]:
+	"""单股票策略模型短名（创建机器账号下拉框用；横截面模型不适用于单股回合）。"""
+	return single_stock_model_keys()
+
+
+def available_machine_versions(model_key: str) -> list[str]:
+	"""模型可用版本（best/latest/epN）。"""
+	return available_ppo_model_versions(model_key)
+
+
+def default_machine_model_key() -> str:
+	return DEFAULT_PPO_MODEL_KEY
+
+
+def machine_model_label(model_key: str | None) -> str:
+	return ppo_model_label(model_key)
+
+
+class InferenceConfig:
+	"""Auto-detected hardware parameters for inference."""
+
+	def __init__(self):
+		import torch
+		self.has_cuda: bool = torch.cuda.is_available()
+		self.device: str = "cuda" if self.has_cuda else "cpu"
+		if self.has_cuda:
+			vram_gb = torch.cuda.get_device_properties(0).total_memory / (1024 ** 3)
+			# Conservative batch sizes — attention layers scale quadratically.
+			if vram_gb >= 24:
+				self.batch_size: int = 256
+			elif vram_gb >= 16:
+				self.batch_size = 128
+			elif vram_gb >= 8:
+				self.batch_size = 64
+			else:
+				self.batch_size = 32
+			self.num_workers: int = 4
+			self.use_amp: bool = True
+		else:
+			self.batch_size = 64
+			self.num_workers = 0
+			self.use_amp = False
+
+	def __repr__(self):
+		return (f"InferenceConfig(device={self.device}, batch_size={self.batch_size}, "
+				f"num_workers={self.num_workers}, amp={self.use_amp})")
+
+
+class MachineAssistant:
+	"""Lazy-loads the PPO predictor and caches per-round predictions."""
+
+	def __init__(self, device: str = "cpu", model_key: str = DEFAULT_PPO_MODEL_KEY):
+		self.device = device
+		self._model_key = normalize_ppo_model_key(model_key)
+		self._predictors: Dict[tuple, Any] = {}
+		self._prediction = None
+		self._summary = None
+		self._round_key = None
+		self._cache = {}
+		self._inference_config: Optional[InferenceConfig] = None
+
+	# ---------- Inference config (auto-detect once) ----------
+	@property
+	def inference_config(self) -> InferenceConfig:
+		if self._inference_config is None:
+			self._inference_config = InferenceConfig()
+		return self._inference_config
+
+	# ---------- Round lifecycle ----------
+	def reset_for_new_round(self):
+		self._prediction = None
+		self._summary = None
+		self._round_key = None
+		self._cache.clear()
+
+	def set_round_key(self, round_key):
+		self._round_key = round_key
+
+	@property
+	def model_key(self):
+		return self._model_key
+
+	def set_model_key(self, model_key: str) -> bool:
+		normalized = normalize_ppo_model_key(model_key)
+		if normalized == self._model_key:
+			return False
+		self._model_key = normalized
+		self.reset_for_new_round()
+		return True
+
+	@property
+	def prediction(self):
+		return self._prediction
+
+	@property
+	def summary(self):
+		return self._summary
+
+	def cache_prediction(self, batch, prediction, summary=None, round_key: str = None, model_key: str = None):
+		if batch is None:
+			return
+		cache_key = self._cache_key(batch=batch, round_key=round_key, model_key=model_key)
+		self._cache[cache_key] = (prediction, summary)
+
+	def has_cached(self, batch, round_key: str = None) -> bool:
+		"""该 batch 是否已有缓存结果（只查缓存，不触发计算）。"""
+		if batch is None:
+			return False
+		return self._cache_key(batch=batch, round_key=round_key) in self._cache
+
+	def ensure_prediction(self, batch, force: bool = False, round_key: str = None):
+		"""Compute the prediction for ``batch`` if not already cached.
+
+		后台线程完成时若 round_key 已不是当前局，只入缓存、不发布到 _prediction/_summary，
+		避免旧任务结果覆盖当前局/回看视图。Returns the prediction dict (or ``None``).
+		"""
+		if batch is None:
+			return None
+		cache_key = self._cache_key(batch=batch, round_key=round_key)
+		if cache_key in self._cache and not force:
+			cached_prediction, cached_summary = self._cache[cache_key]
+			if round_key is None or round_key == self._round_key:
+				self._prediction = cached_prediction
+				self._summary = cached_summary
+			return cached_prediction
+		predictor = self._ensure_predictor()
+		prediction = predictor.predict(batch=batch, deterministic=True)
+		summaries = prediction.get("summary")
+		summary = summaries[0] if summaries else None
+		self.cache_prediction(batch=batch, prediction=prediction, summary=summary, round_key=round_key)
+		if round_key is None or round_key == self._round_key:   # 计算期间可能已切局 → 只入缓存
+			self._prediction = prediction
+			self._summary = summary
+		return prediction
+
+	# ---------- Predictor management ----------
+	def _cache_key(self, batch, round_key: str = None, model_key: str = None):
+		return (
+			normalize_ppo_model_key(model_key or self._model_key),
+			round_key or self._round_key,
+			id(batch),
+		)
+
+	def _ensure_predictor(self):
+		return self.get_predictor(self._model_key, self.device)
+
+	def get_predictor(self, model_key: str, device: str = "cpu"):
+		"""Return a cached predictor for (model_key, device), creating if needed."""
+		norm_key = normalize_ppo_model_key(model_key)
+		cache_key = (norm_key, device)
+		predictor = self._predictors.get(cache_key)
+		if predictor is not None:
+			return predictor
+		# Import lazily so importing this module doesn't drag in torch etc.
+		from RegimeFramework.regime_models.regime_denoise_notrade_multitask_conformer_macd.predict_ppo_general import (
+			PredictPPOGeneral,
+		)
+		predictor = PredictPPOGeneral(model_key=norm_key, device=device)
+		self._predictors[cache_key] = predictor
+		return predictor
+
+	# ---------- Unified batch prediction ----------
+	def predict_batch(
+		self,
+		batch: dict,
+		model_key: Optional[str] = None,
+		device: Optional[str] = None,
+		deterministic: bool = True,
+		initial_states: Optional[list] = None,
+		step_fraction_denominator: Optional[float] = None,
+	) -> dict:
+		"""Predict a single batch with full hardware optimization.
+
+		Handles: device transfer, inference_mode, AMP autocast,
+		and predictor lookup — all in one call.
+
+		Args:
+			batch: Dataloader batch dict.
+			model_key: Model version (defaults to self._model_key).
+			device: Target device (defaults to self.inference_config.device).
+			deterministic: Whether to use greedy argmax actions.
+			initial_states: Per-code carry_states for incremental rollout.
+			step_fraction_denominator: Denominator for step_frac calculation.
+
+		Returns:
+			Prediction dict from the PPO model.
+		"""
+		import torch
+
+		cfg = self.inference_config
+		dev = device or cfg.device
+		mk = model_key or self._model_key
+		predictor = self.get_predictor(mk, dev)
+
+		# Move tensors to device.
+		if cfg.has_cuda:
+			batch = {k: v.to(dev) if isinstance(v, torch.Tensor) else v for k, v in batch.items()}
+
+		# Build context managers for inference_mode + optional AMP.
+		amp_ctx = (
+			torch.autocast(device_type="cuda", dtype=torch.float16)
+			if cfg.use_amp and dev.startswith("cuda")
+			else contextlib.nullcontext()
+		)
+
+		with torch.inference_mode(), amp_ctx:
+			return predictor.predict(
+				batch=batch,
+				deterministic=deterministic,
+				initial_states=initial_states,
+				step_fraction_denominator=step_fraction_denominator,
+			)
+
+	def rollout_range(self, start_date: str, end_date: str, carries: Optional[dict] = None,
+					  model_key: Optional[str] = None, cancel_event=None, on_day=None) -> dict:
+		"""实盘增量 rollout：一次回放 [start_date, end_date]（trainer eval 内核）。
+
+		数据/决策均在后端 predict_ppo.LoaderPPO.rollout 内完成（复用 _eval_days）；
+		返回 {code: {ops, final, summary}}。"""
+		predictor = self.get_predictor(model_key or self._model_key, self.inference_config.device)
+		if not hasattr(predictor, "rollout"):
+			raise RuntimeError("当前后端不支持 rollout（需 loader 线 predict_ppo.LoaderPPO）")
+		return predictor.rollout(start_date, end_date, carries=carries,
+								 cancel_event=cancel_event, on_day=on_day)
+
+	def rollout_portfolio(self, start_date: str, end_date: str, n_slots: int = 8,
+					  fee_buy_bps: float = 2.5, fee_sell_bps: float = 12.5,
+					  sizing_mode: str = "cash_over_rem", initial_book=None,
+					  model_key: Optional[str] = None, cancel_event=None, on_day=None) -> dict:
+		"""组合口径回放（loader 线 LoaderPPO.rollout_portfolio；trainer 同一账本）。"""
+		predictor = self.get_predictor(model_key or self._model_key, self.inference_config.device)
+		if not hasattr(predictor, "rollout_portfolio"):
+			raise RuntimeError("当前后端不支持组合回放（需 loader 线 predict_ppo.LoaderPPO）")
+		return predictor.rollout_portfolio(start_date, end_date, n_slots=n_slots,
+										   fee_buy_bps=fee_buy_bps, fee_sell_bps=fee_sell_bps,
+										   sizing_mode=sizing_mode, initial_book=initial_book,
+										   cancel_event=cancel_event, on_day=on_day)
+
+
+def int_to_datestr(d: int) -> str:
+	"""Convert int date 20260810 → '2026-08-10'."""
+	return f"{d // 10000}-{(d % 10000) // 100:02d}-{d % 100:02d}"
+
+
+def compute_last_trade_return(ops: list, history: list, final_position: int, final_nav: float):
+	"""Compute return of the most recent trade.
+
+	- Holding (position=1): return from last buy to current nav.
+	- Just sold (position=0): return from last buy to sell nav.
+	Looks through current ops first, then falls back to history.
+	"""
+	def _find_last_buy_nav():
+		"""Find nav_before of the last buy in ops, or nav from history."""
+		for op in reversed(ops):
+			if op.get("action") == "buy":
+				return float(op.get("nav_before", 0))
+		for entry in reversed(history):
+			if entry.get("action") == "buy":
+				return float(entry.get("nav", 0))
+		return 0.0
+
+	if final_position == 1:
+		# Currently holding — return from last buy to now.
+		buy_nav = _find_last_buy_nav()
+		return (final_nav / buy_nav - 1.0) if buy_nav > 0 else 0.0
+
+	# position == 0: just sold or never bought.
+	# Find the sell nav from ops (the nav at sell time).
+	sell_nav = 0.0
+	for op in reversed(ops):
+		if op.get("action") == "sell":
+			sell_nav = float(op.get("nav", 0))
+			break
+	if sell_nav <= 0:
+		return 0.0
+	buy_nav = _find_last_buy_nav()
+	return (sell_nav / buy_nav - 1.0) if buy_nav > 0 else 0.0
+
+
+def run_live_prediction(machine, store, data, model_key: str, start_date: str, end_date: str,
+					cancel_event: Optional[threading.Event] = None,
+					progress_queue: Optional[queue.Queue] = None) -> tuple:
+	"""Run PPO prediction for the date range [start_date, end_date].
+
+	carry_state is derived from history at the trading day *before*
+	start_date, so PPO's starting position always matches the history
+	context — no more hold-with-position-change bugs.
+	"""
+	import tqdm as _tqdm
+	from bisect import bisect_left, bisect_right
+
+	cfg = machine.inference_config
+	state_seq_len = STATE_SEQ_LEN
+	if cancel_event is None:
+		cancel_event = threading.Event()
+	if progress_queue is None:
+		progress_queue = queue.Queue()
+
+	# Compute gap_days = number of trading days in [start_date, end_date].
+	trade_dates = data.get_trade_date_list()
+	start_int = start_date.replace("-", "")
+	end_int = end_date.replace("-", "")
+	start_idx = bisect_left(trade_dates, start_int)
+	end_idx = bisect_right(trade_dates, end_int)
+	gap_days = max(0, end_idx - start_idx)
+	seq_len = state_seq_len + max(0, gap_days - 1)
+
+	logger.info("live prediction: start=%s end=%s gap=%d seq_len=%d %s",
+				start_date, end_date, gap_days, seq_len, cfg)
+	progress_queue.put(("log", (f"区间: {start_date} ~ {end_date}  交易日数={gap_days}  seq_len={seq_len}  batch_size={cfg.batch_size}", "step")))
+	progress_queue.put(("log", ("开始预测…", "step")))
+
+	# 数据与决策全部走 machine.rollout_range（trainer _eval_days 内核，一次区间回放）；
+	# 该路径的 storage/loader 均由 build_train_and_val_dataloaders 统一出口产出。
+	stock_records: Dict[str, dict] = {}
+	existing_stocks = store.stock_records(model_key) if store.has_model(model_key) else {}
+
+	# ── Build carry_states from history at (start_date - 1 trading day).
+	# This guarantees PPO starts with the same position as the history
+	# context, eliminating the carry_state / history desync bug.
+	prev_trade_day_int = trade_dates[start_idx - 1] if start_idx > 0 else None
+	start_int_val = int(start_int)
+
+	def _carry_from_history(code: str) -> Optional[dict]:
+		"""Extract carry_state from history at the trading day before start_date."""
+		hist = existing_stocks.get(code, {}).get("history", [])
+		if not hist or prev_trade_day_int is None:
+			return None
+		prev_td = int(prev_trade_day_int)
+		# Find the last history entry with date_int <= prev_td.
+		for entry in reversed(hist):
+			if entry.get("date_int", 0) <= prev_td:
+				prev_cs = existing_stocks.get(code, {}).get("carry_state", {})
+				return {
+					"position": int(entry.get("position", 0)),
+					"nav": float(entry.get("nav", 1.0)),
+					"peak_nav": float(prev_cs.get("peak_nav", entry.get("nav", 1.0))),
+					"step_index": int(prev_cs.get("step_index", 0)),
+					# loader 线（holding_age 账户）需要；v7/ndays 忽略多余键
+					"entry_price": float(prev_cs.get("entry_price", 0.0) or 0.0),
+					"holding_age": int(prev_cs.get("holding_age", 0) or 0),
+				}
+		return None
+
+	progress_queue.put(("log", (f"seq_len={seq_len}  gap={gap_days}  batch_size={cfg.batch_size}", "step")))
+
+	# ── 一次区间 rollout：完全复用 trainer 的 _eval_days 决策内核（与 run_eval 同径），
+	#    不再逐批 predict；carry = start_date 前一交易日的账户状态（无历史=空仓起）。
+	def _carry_of(code):
+		return _carry_from_history(code) or existing_stocks.get(code, {}).get("carry_state")
+
+	carries = {code: cs for code in existing_stocks if (cs := _carry_of(code))}
+
+	def _on_day(done, total):
+		if done == 1 or done % 5 == 0 or done == total:
+			progress_queue.put(("log", (f"回放决策日 {done}/{total}", "")))
+			progress_queue.put(("status", f"回放决策日 {done}/{total}"))
+
+	results = machine.rollout_range(
+		start_date=start_date, end_date=end_date, carries=carries,
+		model_key=model_key, cancel_event=cancel_event, on_day=_on_day)
+	if not results:
+		raise RuntimeError(
+			f"截止 {end_date} 无可用股票数据（数据最新日期可能早于该日），请先更新行情数据")
+
+	total_batches = len(results)
+	pbar = _tqdm.tqdm(results.items(), total=total_batches, desc="Aggregate", unit="stocks")
+	try:
+		for batch_idx, (code, res) in enumerate(pbar):
+			if cancel_event.is_set():
+				progress_queue.put(("log", ("用户终止预测", "fail")))
+				return stock_records, seq_len
+			code_list = [code]
+			prediction = {"summary": [res["summary"]],
+						  "operation_records": [res["ops"]],
+						  "final_states": [res["final"]]}
+
+			for i in range(len(code_list)):
+				code = code_list[i]
+				summary = prediction["summary"][i] if i < len(prediction["summary"]) else {}
+				ops = prediction["operation_records"][i] if i < len(prediction["operation_records"]) else []
+				final_state = prediction["final_states"][i] if i < len(prediction["final_states"]) else {}
+
+				last_op = ops[-1] if ops else {}
+				# 展示原始（未掩码）softmax；旧记录无 raw 时回退掩码后分布。
+				last_probs = (last_op.get("raw_action_probabilities")
+							  or last_op.get("action_probabilities", {}))
+				name = data.stock_code_to_name(code) or existing_stocks.get(code, {}).get("name", "")
+
+				new_carry = {
+					"position": int(final_state.get("position", 0)),
+					"nav": float(final_state.get("nav", 1.0)),
+					"peak_nav": float(final_state.get("peak_nav", 1.0)),
+					"step_index": int(final_state.get("step_index", 0)),
+					# loader 线（holding_age 账户）跨 predict 往返需要；v7/ndays 忽略
+					"entry_price": float(final_state.get("entry_price", 0.0) or 0.0),
+					"holding_age": int(final_state.get("holding_age", 0) or 0),
+				}
+
+				prev = existing_stocks.get(code, {})
+				new_trade_count = int(summary.get("trade_count", 0))
+				new_last_trade_ret = compute_last_trade_return(
+					ops, prev.get("history", []),
+					final_position=int(final_state.get("position", 0)),
+					final_nav=float(final_state.get("nav", 1.0)))
+
+				# Merge history: keep entries outside [start_int, end_int],
+				# replace entries inside the range with new ops.
+				history = [h for h in prev.get("history", [])
+						   if h.get("date_int", 0) < start_int_val or h.get("date_int", 0) > int(end_int)]
+				for op in ops:
+					op_date_int = int(op.get("date", 0))
+					op_date_str = int_to_datestr(op_date_int) if op_date_int else end_date
+					history.append({
+						"date": op_date_str,
+						"date_int": op_date_int,
+						"action": op.get("action", "observe"),
+						"nav": float(op.get("nav", 1.0)),
+						"position": int(op.get("position_after", 0)),
+					})
+
+				stock_records[code] = {
+					"name": name,
+					"position": int(final_state.get("position", 0)),
+					"terminal_return": float(summary.get("terminal_return", 0.0)),
+					"nav": float(final_state.get("nav", 1.0)),
+					"trade_count": int(prev.get("trade_count", 0)) + new_trade_count,
+					"last_trade_return": new_last_trade_ret,
+					"last_action": last_op.get("action", "observe"),
+					"last_action_probs": {k: float(v) for k, v in last_probs.items()},
+					"last_step_return": float(last_op.get("step_return", 0.0)),
+					"carry_state": new_carry,
+					"history": history,
+				}
+
+			batch_msg = f"批次 {batch_idx+1}/{total_batches} | 已处理 {len(stock_records)} 只股票"
+			progress_queue.put(("log", (batch_msg, "")))
+			progress_queue.put(("status", batch_msg))
+
+		pbar.set_postfix(stocks=len(stock_records))
+		return stock_records, seq_len
+	finally:
+		pbar.close()
+
+
+def _sanitize_portfolio_summary(summary: dict) -> dict:
+	"""NaN/Inf → None（JSON 安全）。"""
+	out = {}
+	for k, v in summary.items():
+		if isinstance(v, float) and (v != v or v in (float("inf"), float("-inf"))):
+			out[k] = None
+		else:
+			out[k] = v
+	return out
+
+
+def _portfolio_ledger_to_records(ledger: dict, data,
+								 prev: Optional[Dict[str, dict]] = None) -> Dict[str, dict]:
+	"""组合回放 ledger → 实盘 store 的 per-stock 记录（**全市场**）。
+
+	参与组合的股票：history 每天一条（买入/卖出/持有当日），nav = 该票在组合内期间的
+	逐日复利净值（未持有日冻结）；terminal_return 含未实现（持仓中）。
+	未参与组合的股票（全市场其余票）：归零账户 + 末决策日信号（last_action_probs 为
+	**原始 softmax**，展示「模型原始偏好」，见 run_eval_portfolio 的 ledger["last"]）。
+	last_action 一律取**末决策日动作**（ledger["last"] 的 action_id）：history 只记
+	成交/持有日，早先已平仓的票若取 history 尾条会把几周前的旧卖出行当成「最后操作」；
+	无决策信号（旧账本）时才回退 history 尾条。
+	承接轮（ledger["initial"] 非空）：上轮持仓以快照为初值（nav/peak/entry_nav 连续）；
+	prev = 上轮 records 时 history 按窗口起点累计（保留起点前旧条目，trade_count 累加）。
+	"""
+	from utils.exchanges_utils.stock_utils import code_list
+	from PPOFramework.kline_model.kline_ppo_model.predict_ppo import ACTION_NAMES
+
+	dates = {int(k): int(v) for k, v in (ledger.get("date_of_di") or {}).items()}
+	last_di = max(dates) if dates else 0
+	events_by_di: Dict[int, list] = {}
+	for di, j, a, px in ledger.get("events") or []:
+		events_by_di.setdefault(int(di), []).append((int(j), str(a), float(px)))
+	marks_by_di: Dict[int, list] = {}
+	for di, j, r in ledger.get("marks") or []:
+		marks_by_di.setdefault(int(di), []).append((int(j), float(r)))
+	last_decision = ledger.get("last") or {}
+	final_held = {int(j) for j in (ledger.get("final_held") or [])}
+
+	st: Dict[int, dict] = {}
+
+	def _s(j: int) -> dict:
+		return st.setdefault(int(j), {
+			"nav": 1.0, "peak": 1.0, "held": False, "entry_nav": None,
+			"entry_price": 0.0, "entry_di": None, "last_closed": None, "count": 0,
+			"history": [],
+		})
+
+	# 承接上轮：上轮影子账户以快照初值恢复（nav/peak 平仓后冻结仍进 policy 输入，
+	# 未持仓但有交易史的票也要恢复；entry_di 用 holding_age 折算成窗口前偏移，仅影响
+	# 输出 holding_age 的连续计数）。
+	_di_vals = [int(d["di"]) for d in (ledger.get("days") or [])]
+	first_di = min(_di_vals) if _di_vals else 0
+	for _j, _a in ((ledger.get("initial") or {}).get("accounts") or {}).items():
+		s = _s(int(_j))
+		s["nav"] = max(1e-12, float(_a.get("nav") or 1.0))
+		s["peak"] = max(float(_a.get("peak_nav") or s["nav"]), s["nav"])
+		s["entry_nav"] = max(1e-12, float(_a.get("entry_nav") or 1.0))
+		s["entry_price"] = max(0.0, float(_a.get("entry_price") or 0.0))
+		if int(_a.get("position") or 0):
+			s["held"] = True
+			s["entry_di"] = first_di - max(0, int(_a.get("holding_age") or 0))
+
+	for day in sorted(ledger.get("days") or [], key=lambda d: int(d["di"])):
+		di = int(day["di"])
+		date_int = dates.get(di, 0)
+		date_str = int_to_datestr(date_int) if date_int else ""
+		day_actions = {}
+		for j, a, px in events_by_di.get(di, []):
+			s = _s(j)
+			if a == "buy":
+				s["held"], s["entry_nav"], s["entry_price"], s["entry_di"] = True, s["nav"], px, di
+			else:
+				if s["held"] and s["entry_nav"]:
+					s["last_closed"] = s["nav"] / s["entry_nav"] - 1.0
+				s["held"], s["entry_nav"] = False, None
+			s["count"] += 1
+			day_actions[j] = a
+		for j, r in marks_by_di.get(di, []):
+			s = _s(j)
+			s["nav"] *= (1.0 + r)
+			if s["nav"] > s["peak"]:
+				s["peak"] = s["nav"]
+		for j in set(day_actions) | {j for j, _ in marks_by_di.get(di, [])}:
+			s = _s(j)
+			if j in day_actions:
+				act = day_actions[j]
+			elif s["held"]:
+				act = "hold"
+			else:
+				continue
+			s["history"].append({
+				"date": date_str, "date_int": int(date_int), "action": act,
+				"nav": float(s["nav"]), "position": 1 if s["held"] else 0,
+			})
+
+	# 全市场：末决策日有信号的票即使从未参与组合也要出记录（归零账户 + 原始信号）。
+	for j in last_decision:
+		_s(int(j))
+
+	records: Dict[str, dict] = {}
+	for j, s in st.items():
+		code = code_list[int(j)] if 0 <= int(j) < len(code_list) else str(j)
+		held = int(j) in final_held
+		nav = float(s["nav"])
+		if held and s["entry_nav"]:
+			last_ret = nav / s["entry_nav"] - 1.0
+		else:
+			last_ret = s["last_closed"]
+		if last_ret is None:       # 从未交易（全市场新增记录）：无平仓收益
+			last_ret = 0.0
+		entry = last_decision.get(int(j))
+		if entry and len(entry) >= 3:
+			act_id, probs, probs_raw = int(entry[0]), list(entry[1]), list(entry[2])
+		elif entry:
+			act_id, probs, probs_raw = int(entry[0]), list(entry[1]), []
+		else:
+			act_id, probs, probs_raw = None, [], []
+		probs_dict = {}
+		for src in (probs_raw, probs):     # 展示原始 softmax；缺 raw（旧账本）回退掩码后
+			if src:
+				for idx, nm in ACTION_NAMES.items():
+					if idx < len(src):
+						probs_dict[nm] = float(src[idx])
+				break
+		holding_age = 0
+		if held and s["entry_di"] is not None:
+			holding_age = max(1, int(last_di) - int(s["entry_di"]) + 1)
+		records[code] = {
+			"name": data.stock_code_to_name(code) or "",
+			"position": 1 if held else 0,
+			"terminal_return": nav - 1.0,
+			"nav": nav,
+			"trade_count": int(s["count"]),
+			"last_trade_return": last_ret,
+			"last_action": (ACTION_NAMES.get(act_id, "observe") if act_id is not None
+							else (s["history"][-1]["action"] if s["history"] else "observe")),
+			"last_action_probs": probs_dict,
+			"last_step_return": 0.0,
+			"carry_state": {
+				"position": 1 if held else 0,
+				"nav": nav,
+				"peak_nav": float(s["peak"]),
+				"step_index": len(s["history"]),
+				"entry_price": float(s["entry_price"] or 0.0),
+				"holding_age": int(holding_age),
+			},
+			"history": s["history"],
+		}
+		p = (prev or {}).get(code) or {}
+		if p:
+			first_int = int(s["history"][0]["date_int"]) if s["history"] else None
+			old = [h for h in (p.get("history") or [])
+				   if first_int is None or int(h.get("date_int") or 0) < first_int]
+			records[code]["history"] = old + s["history"]
+			records[code]["trade_count"] = int(p.get("trade_count") or 0) + int(s["count"])
+	return records
+
+
+def run_live_prediction_portfolio(machine, store, data, model_key: str,
+								  start_date: str, end_date: str,
+								  n_slots: int = 8, fee_buy_bps: float = 2.5,
+								  fee_sell_bps: float = 12.5,
+								  sizing_mode: str = "cash_over_rem",
+								  cancel_event: Optional[threading.Event] = None,
+								  progress_queue: Optional[queue.Queue] = None):
+	"""组合口径实盘回放（run_eval_portfolio 同一账本）→ (records, seq_len, extra_meta)。
+
+	承接：上轮末账本快照（meta["book_end"]，按 model_key 隔离）在 start 晚于
+	上轮末决策日时回灌（影子账户 + 现金/每仓市值）——增量窗口从真实持仓续算；
+	窗口重叠（start ≤ 上轮末日）则忽略快照按空账户重放。承接轮的 records 与上轮
+	history/trade_count 累计。[extra_meta["book_end"]] 供下一轮承接（取消不落库）。
+	"""
+	from bisect import bisect_left, bisect_right
+
+	if cancel_event is None:
+		cancel_event = threading.Event()
+	if progress_queue is None:
+		progress_queue = queue.Queue()
+	trade_dates = data.get_trade_date_list()
+	start_int = start_date.replace("-", "")
+	end_int = end_date.replace("-", "")
+	start_idx = bisect_left(trade_dates, start_int)
+	end_idx = bisect_right(trade_dates, end_int)
+	gap_days = max(0, end_idx - start_idx)
+	seq_len = STATE_SEQ_LEN + max(0, gap_days - 1)
+	progress_queue.put(("log", (f"组合口径回放: {start_date} ~ {end_date}  "
+									f"N={n_slots} fee={fee_buy_bps}/{fee_sell_bps}bps  交易日={gap_days}", "step")))
+	# ── 承接上轮：读该 model_key 的末账本快照（start ≤ 上轮末日时忽略，避免用未来状态重放）。
+	prev_meta = (store.model_meta(model_key)
+				 if (store is not None and store.has_model(model_key)) else {})
+	prev_records = store.stock_records(model_key) if prev_meta else {}
+	prev_book = prev_meta.get("book_end") or {}
+	initial_book = None
+	if prev_book.get("accounts"):
+		from utils.exchanges_utils.stock_utils import code_list
+		prev_end_int = str(prev_book.get("date") or "").replace("-", "")
+		if prev_end_int and start_int > prev_end_int:
+			accts = {}
+			for code, a in (prev_book.get("accounts") or {}).items():
+				try:
+					accts[code_list.index(code)] = a
+				except ValueError:
+					continue
+			if accts:
+				initial_book = {"nav_level": float(prev_book.get("nav_level") or 1.0),
+								"cash": float(prev_book.get("cash") or 0.0),
+								"accounts": accts}
+				_gap = start_idx - bisect_right(trade_dates, prev_end_int)
+				_n_held = sum(1 for a in accts.values() if a.get("position"))
+				progress_queue.put(("log", (
+					f"承接上一轮 {prev_book.get('date')}: 持仓 {_n_held} 只 / 账户 {len(accts)} 只 / 现金 "
+					f"{float(prev_book.get('cash') or 0.0) / max(1e-12, float(prev_book.get('nav_level') or 1.0)) * 100:.1f}%"
+					+ (f"（与起始日间隔 {_gap} 个交易日，空档期收益不计）" if _gap else ""), "step")))
+		else:
+			progress_queue.put(("log", (
+				f"承接忽略：起始日 {start_date} 未晚于上轮末决策日 {prev_book.get('date')}，按空账户重放", "fail")))
+	result = machine.rollout_portfolio(
+		start_date=start_date, end_date=end_date,
+		n_slots=int(n_slots), fee_buy_bps=float(fee_buy_bps),
+		fee_sell_bps=float(fee_sell_bps), sizing_mode=str(sizing_mode),
+		initial_book=initial_book,
+		model_key=model_key, cancel_event=cancel_event,
+		on_day=(lambda done, total: progress_queue.put(
+			("status", f"组合回放 {done}/{total}"))))
+	ledger = result.get("ledger") or {}
+	summary = _sanitize_portfolio_summary(result.get("summary") or {})
+	records = _portfolio_ledger_to_records(
+		ledger, data, prev=prev_records if initial_book else None)
+	extra_meta = {
+		"mode": "portfolio",
+		"portfolio": summary,
+		"n_slots": int(n_slots),
+		"fee_buy_bps": float(fee_buy_bps),
+		"fee_sell_bps": float(fee_sell_bps),
+		"sizing_mode": str(sizing_mode),
+	}
+	be = ledger.get("book_end") or {}
+	if be and not ledger.get("cancelled"):
+		# 末账本快照（code 键）→ store meta，供下一次增量更新承接。
+		from utils.exchanges_utils.stock_utils import code_list
+		extra_meta["book_end"] = {
+			"date": int_to_datestr(int(be.get("date") or 0)) if be.get("date") else "",
+			"nav_level": float(be.get("nav_level") or 1.0),
+			"cash": float(be.get("cash") or 0.0),
+			"n_slots": int(be.get("n_slots") or n_slots),
+			"fee_buy_bps": float(be.get("fee_buy_bps") or 0.0),
+			"fee_sell_bps": float(be.get("fee_sell_bps") or 0.0),
+			"sizing_mode": str(be.get("sizing_mode") or sizing_mode),
+			"accounts": {code_list[int(j)]: a
+						 for j, a in (be.get("accounts") or {}).items()
+						 if 0 <= int(j) < len(code_list)},
+		}
+	if ledger.get("cancelled"):
+		progress_queue.put(("log", (
+			f"组合回放已终止: 已回放 {len(ledger.get('days') or [])}/"
+			f"{int(float(summary.get('port_steps') or 0))} 决策日，结果未保存。", "fail")))
+	else:
+		progress_queue.put(("log", (
+			f"组合回放完成: 参与股票 {len(records)} 只 | 净值 "
+			f"{float(summary.get('port_final_nav') or 1.0):.4f} | 超额 "
+			f"{float(summary.get('port_excess_ret') or 0.0) * 100:+.2f}%", "ok")))
+	return records, seq_len, extra_meta

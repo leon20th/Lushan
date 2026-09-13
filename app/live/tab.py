@@ -1,0 +1,379 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""实盘 tab: live trading model predictions display (assembled from mixins)."""
+
+import queue
+import threading
+import tkinter as tk
+from tkinter import BOTH, LEFT, RIGHT, TOP, X, StringVar
+import customtkinter as ctk
+from typing import Any, Dict, Optional
+
+from Lushan.data.manager import DataManager
+from Lushan.ui.theme import CTkColors, FONT_FAMILY
+from Lushan.ui.dialogs import (
+	show_alert)
+from Lushan.ui.task_runner import TaskRunner
+from utils.log_util import get_logger
+
+from Lushan.app.live.common import compute_snapshot_stats
+from Lushan.app.live.filters import LiveFiltersMixin
+from Lushan.app.live.predict import LivePredictMixin
+from Lushan.app.live.sidebar import LiveSidebarMixin
+from Lushan.app.live.sync import LiveSyncMixin
+from Lushan.app.live.table import LiveTableMixin
+from Lushan.app.live.table_menu import LiveTableMenuMixin
+from Lushan.app.live.terminal import LiveTerminalMixin
+from Lushan.pipelines.predict import (
+	available_machine_model_keys, available_machine_versions)
+
+logger = get_logger("Lushan.live.tab")
+
+
+class LiveTab(LiveSidebarMixin, LiveTableMixin, LiveFiltersMixin, LiveTableMenuMixin, LiveTerminalMixin, LiveSyncMixin, LivePredictMixin):
+	"""实盘 tab: shows model live trading predictions."""
+
+	def __init__(self, parent: tk.Frame, app):
+		self.parent = parent
+		self.app = app
+		self.data = DataManager()
+		self.store = self.data.store  # shortcut for existing code
+		self._current_model_key: Optional[str] = None
+		self._sort_column = "terminal_return"
+		self._sort_reverse = True
+		# Stock filter state.
+		self._stock_filter_code: str = ""
+		# Table column filters state.
+		self._col_filter_states: Dict[str, Dict[str, Any]] = {}
+		# Pagination state.
+		self._page = 0
+		self._page_size = 100
+		self._page_sizes = [50, 100, 200, 500]
+		# Saved table view state for restoring after detail view.
+		self._saved_table_state: Optional[Dict[str, Any]] = None
+		# Multi-select state: set of global row indices.
+		self._selected_rows: set = set()
+		self._last_clicked_row: int = -1  # anchor for Shift range select
+		# Sidebar state.
+		self._sidebar_visible = True
+		self._sidebar_width = 210
+		self._active_category: str = "__all__"  # "__all__" = 全市场
+		self._watchlist = self.data.get_watchlist_store()
+		self.live_config = self.data.get_live_config()
+		self._cat_buttons: Dict[str, dict] = {}  # cat_id -> {frame, label, del_btn}
+		self._build_ui()
+		# Task runners (created after _build_ui so buttons & terminal exist).
+		self._market_runner = TaskRunner(
+			button=self.btn_market, button_text="更新行情数据",
+			term_panel=self, status_var=self.status_var, root=self.app.root)
+		self._live_runner = TaskRunner(
+			button=self.btn_update, button_text="更新实盘",
+			term_panel=self, status_var=self.status_var, root=self.app.root)
+		# Prediction state (managed independently of TaskRunner).
+		self._prediction_running = False
+		self._prediction_cancel: Optional[threading.Event] = None
+		self._prediction_queue: queue.Queue = queue.Queue()
+		self._prediction_saved_btn_text = "更新实盘"
+		self._prediction_saved_btn_fg = None
+		self._prediction_saved_btn_hover = None
+		self._prediction_saved_btn_text_color = None
+		self._load_default_model()
+
+	def _build_ui(self):
+		toolbar = ctk.CTkFrame(self.parent, fg_color=CTkColors.TOPBAR_BG, height=52)
+		toolbar.pack(side=TOP, fill=X, pady=(8, 6))
+		toolbar.pack_propagate(False)
+
+		ctk.CTkLabel(
+			toolbar, text="系列", fg_color=CTkColors.TOPBAR_BG,
+			text_color=CTkColors.MUTED, font=(FONT_FAMILY, 11)).pack(side=LEFT, padx=(16, 6))
+
+		# CTkComboBox 不触发 <<ComboboxSelected>>，统一走 command=。
+		self.series_var = StringVar(value="")
+		self.series_combo = ctk.CTkComboBox(
+			toolbar, variable=self.series_var,
+			state="readonly",
+			font=(FONT_FAMILY, 12, "bold"), width=110,
+			command=self._on_series_selected)
+		self.series_combo.pack(side=LEFT)
+
+		ctk.CTkLabel(
+			toolbar, text="版本", fg_color=CTkColors.TOPBAR_BG,
+			text_color=CTkColors.MUTED, font=(FONT_FAMILY, 11)).pack(side=LEFT, padx=(10, 6))
+
+		self.version_var = StringVar(value="")
+		self.version_combo = ctk.CTkComboBox(
+			toolbar, variable=self.version_var,
+			state="readonly",
+			font=(FONT_FAMILY, 12, "bold"), width=90,
+			command=self._on_version_selected)
+		self.version_combo.pack(side=LEFT)
+
+		# Stock filter button.
+		self.btn_filter = ctk.CTkButton(
+			toolbar, text="筛选股票",
+			fg_color=CTkColors.CARD_ALT_BG, text_color=CTkColors.TEXT,
+			hover_color=CTkColors.CARD_BG,
+			font=(FONT_FAMILY, 11, "bold"), height=32,
+			corner_radius=8, cursor="hand2", command=self._open_stock_filter)
+		self.btn_filter.pack(side=LEFT, padx=(16, 0))
+
+		self._filter_status_var = StringVar(value="")
+		ctk.CTkLabel(
+			toolbar, textvariable=self._filter_status_var,
+			fg_color=CTkColors.TOPBAR_BG, text_color=CTkColors.ACCENT_TEXT,
+			font=(FONT_FAMILY, 11, "bold")).pack(side=LEFT, padx=(8, 0))
+
+		self.status_var = StringVar(value="")
+		ctk.CTkLabel(
+			toolbar, textvariable=self.status_var,
+			fg_color=CTkColors.TOPBAR_BG, text_color=CTkColors.MUTED,
+			font=(FONT_FAMILY, 11)).pack(side=LEFT, padx=(16, 0))
+
+		self.btn_update = ctk.CTkButton(
+			toolbar, text="更新实盘",
+			fg_color=CTkColors.BTN_PRIMARY_BG, text_color=CTkColors.BTN_PRIMARY_TEXT,
+			hover_color=CTkColors.BTN_PRIMARY_HOVER,
+			font=(FONT_FAMILY, 11, "bold"), height=32,
+			corner_radius=8, cursor="hand2", command=self._on_update_clicked)
+		self.btn_update.pack(side=RIGHT, padx=(0, 0))
+
+		self.btn_market = ctk.CTkButton(
+			toolbar, text="更新行情数据",
+			fg_color=CTkColors.CARD_ALT_BG, text_color=CTkColors.TEXT,
+			hover_color=CTkColors.CARD_BG,
+			font=(FONT_FAMILY, 11, "bold"), height=32,
+			corner_radius=8, cursor="hand2", command=self._on_update_market_data_clicked)
+		self.btn_market.pack(side=RIGHT, padx=(0, 8))
+
+		self.btn_refresh = ctk.CTkButton(
+			toolbar, text="刷新",
+			fg_color=CTkColors.CARD_ALT_BG, text_color=CTkColors.TEXT,
+			hover_color=CTkColors.CARD_BG,
+			font=(FONT_FAMILY, 11, "bold"), height=32,
+			corner_radius=8, cursor="hand2", command=self._on_refresh_clicked)
+		self.btn_refresh.pack(side=RIGHT, padx=(0, 0))
+
+		self.btn_cfg = ctk.CTkButton(
+			toolbar, text="详细配置",
+			fg_color=CTkColors.CARD_ALT_BG, text_color=CTkColors.TEXT,
+			hover_color=CTkColors.CARD_BG,
+			font=(FONT_FAMILY, 11, "bold"), height=32,
+			corner_radius=8, cursor="hand2", command=self._open_live_config)
+		self.btn_cfg.pack(side=RIGHT, padx=(0, 8))
+
+		# 快照统计条：模型级实盘统计（切换模型 / 更新实盘后刷新）。
+		stats_bar = ctk.CTkFrame(self.parent, fg_color=CTkColors.SHELL_BG, height=22)
+		stats_bar.pack(side=TOP, fill=X, padx=(16, 16), pady=(0, 2))
+		stats_bar.pack_propagate(False)
+		self._stats_var = StringVar(value="")
+		ctk.CTkLabel(
+			stats_bar, textvariable=self._stats_var,
+			fg_color=CTkColors.SHELL_BG, text_color=CTkColors.MUTED,
+			font=(FONT_FAMILY, 11)).pack(side=LEFT)
+
+		# Main content area: sidebar (left) + table (right).
+		main_area = ctk.CTkFrame(self.parent, fg_color=CTkColors.SHELL_BG)
+		main_area.pack(fill=BOTH, expand=True, pady=(0, 10))
+
+		self._build_sidebar(main_area)
+		self._build_table(main_area)
+		self._build_terminal_panel()
+
+	def _load_default_model(self, restore_page: bool = False):
+		self._refresh_model_list()
+		self._populate_treeview(restore_page=restore_page)
+		self._refresh_stats_strip()
+
+	def _refresh_model_list(self):
+		"""刷新系列/版本下拉框（系列=配置可见列表∩注册表；版本=目录内 best/latest/epN）。"""
+		registered = sorted({key.partition(":")[0] for key in available_machine_model_keys()})
+		visible = [s for s in self.live_config.visible_series() if s in registered]
+		if not visible:
+			visible = registered[:1] or ["(无)"]
+		self.series_combo.configure(values=visible)
+		current = self.series_var.get()
+		if current not in visible:
+			default_series, _, _ = (self.app.machine.model_key or "").partition(":")
+			current = default_series if default_series in visible else visible[0]
+			self.series_var.set(current)
+		self._refresh_version_list()
+
+	def _refresh_version_list(self):
+		series = self.series_var.get()
+		try:
+			versions = available_machine_versions(series) if series and series != "(无)" else ["best"]
+		except Exception:
+			versions = ["best"]
+		self.version_combo.configure(values=versions)
+		if self.version_var.get() not in versions:
+			machine_series, _, machine_ckpt = (self.app.machine.model_key or "").partition(":")
+			if machine_series == series and machine_ckpt in versions:
+				self.version_var.set(machine_ckpt)
+			else:
+				self.version_var.set("best" if "best" in versions else versions[0])
+		self._current_model_key = self._selected_model_key()
+
+	def _selected_model_key(self) -> str:
+		series = self.series_var.get() or (self.app.machine.model_key or "").partition(":")[0]
+		version = self.version_var.get() or "best"
+		return f"{series}:{version}"
+
+	def _on_series_selected(self, _value=None):
+		self.version_var.set("")   # 换系列 → 版本回默认（best 或机器账号绑定版本）
+		self._refresh_version_list()
+		self._on_model_changed()
+
+	def _on_version_selected(self, _value=None):
+		self._on_model_changed()
+
+	def _on_model_changed(self):
+		self._current_model_key = self._selected_model_key()
+		self._populate_treeview()
+		self._refresh_stats_strip()
+
+	def _refresh_stats_strip(self):
+		"""更新快照统计条：组合口径显示组合账本统计，无费口径显示逐票快照统计。"""
+		key = self._current_model_key
+		if not key or not self.store.has_model(key):
+			self._stats_var.set("尚无实盘数据 — 点击右上角「更新实盘」用当前模型生成。")
+			return
+		stats = compute_snapshot_stats(self.store.stock_records(key))
+		if not stats["n"]:
+			self._stats_var.set("尚无实盘数据。")
+			return
+		meta = self.store.model_meta(key)
+		if str(meta.get("mode") or "") == "portfolio":
+			p = meta.get("portfolio") or {}
+
+			def _f(v, d=0.0):
+				return float(v) if isinstance(v, (int, float)) else d
+
+			self._stats_var.set(
+				f"组合口径 N={meta.get('n_slots', '-')} · 净值 {_f(p.get('port_final_nav'), 1.0):.4f} "
+				f"({_f(p.get('port_total_return')) * 100:+.2f}%) · 超额 {_f(p.get('port_excess_ret')) * 100:+.2f}% · "
+				f"回撤 {_f(p.get('port_max_dd')) * 100:.1f}% · 现金 {_f(p.get('port_cash_frac')) * 100:.0f}% · "
+				f"买 {_f(p.get('port_buys')):.0f} / 卖 {_f(p.get('port_sells')):.0f} · "
+				f"参与 {stats.get('traded', 0)} 只 / 全市场 {stats['n']} 只 · 持仓 {stats['held']}"
+			)
+			return
+		self._stats_var.set(
+			f"快照 {stats['latest']} · 股票 {stats['n']} · 持仓 {stats['held']} · "
+			f"最新日买 {stats['buys']} / 卖 {stats['sells']} · "
+			f"均收益 {stats['mean_ret'] * 100:+.2f}% · 正收益 {stats['pos_ratio'] * 100:.0f}% · "
+			f"均交易 {stats['mean_trades']:.1f} 次"
+		)
+
+	def _open_live_config(self):
+		"""打开「详细配置」：更多可选模型 + 每系列实盘口径。"""
+		from Lushan.app.live.config_dialog import (
+			open_live_config_dialog)
+		all_series = sorted({key.partition(":")[0] for key in available_machine_model_keys()})
+		open_live_config_dialog(self.app.root, self.live_config, all_series,
+								on_saved=self._on_live_config_saved)
+
+	def _on_live_config_saved(self):
+		self._refresh_model_list()
+		self._populate_treeview()
+		self._refresh_stats_strip()
+
+	def _on_refresh_clicked(self):
+		"""Reload all data caches and refresh the table."""
+		self.btn_refresh.configure(
+			text="刷新中…", state="disabled",
+			fg_color=CTkColors.BTN_PRIMARY_BG, text_color=CTkColors.BTN_PRIMARY_TEXT)
+		self.status_var.set("正在刷新数据…")
+		self.parent.update_idletasks()
+
+		def _do_reload():
+			self.data.reload_all()
+			self.parent.after(0, self._on_refresh_done)
+
+		threading.Thread(target=_do_reload, daemon=True).start()
+
+	def _on_refresh_done(self):
+		self._load_default_model(restore_page=True)
+		# Flash green to indicate success.
+		self.btn_refresh.configure(
+			text="✓ 刷新完成", fg_color=CTkColors.SUCCESS,
+			text_color="#ffffff")
+		self.status_var.set("刷新完成")
+		self.parent.after(1200, self._restore_refresh_btn)
+
+	def _restore_refresh_btn(self):
+		self.btn_refresh.configure(
+			text="刷新", state="normal",
+			fg_color=CTkColors.CARD_ALT_BG, text_color=CTkColors.TEXT)
+
+	def _get_current_filtered_stock_codes(self) -> list[str]:
+		"""Return stock codes currently visible after live tab filtering."""
+		return [row["code"] for row in self._table_rows
+				if isinstance(row, dict) and "code" in row]
+
+	def _open_detail_for_stock(self, code: str):
+		"""Open detail view and select a specific stock."""
+		if not self._current_model_key or not self.store.has_model(self._current_model_key):
+			show_alert(self.app.root, "无数据", "当前没有实盘数据，请先更新实盘。", level="warn")
+			return
+
+		self._save_table_view_state()
+		from Lushan.ui.theme import current_chart_theme_key
+		from Lushan.app.live_detail import LiveDetailView
+
+		detail = LiveDetailView(
+			self.parent, self.app,
+			store=self.store,
+			model_key=self._current_model_key,
+			chart_theme_key=current_chart_theme_key(),
+			on_back=self._on_detail_back,
+			initial_code=code,
+			filtered_stock_codes=self._get_current_filtered_stock_codes(),
+			outer_sort_column=self._sort_column,
+			outer_sort_reverse=self._sort_reverse)
+		self._detail_view = detail
+
+	def _on_detail_back(self):
+		self._detail_view = None
+		# LiveDetailView._back() already destroyed all widgets in parent.
+		# Rebuild UI (fast — just tkinter widget creation, no data loading).
+		saved_rows = self._table_rows
+		saved_all_rows = self._all_rows
+		saved_master_rows = self._master_rows
+		saved_widths = self._col_widths
+		saved_page = self._page
+		saved_selected = self._selected_rows
+
+		self._build_ui()
+
+		# Restore table data that _build_table() cleared.
+		self._table_rows = saved_rows
+		self._all_rows = saved_all_rows
+		self._master_rows = saved_master_rows
+		self._col_widths = saved_widths
+		self._page = saved_page
+		self._selected_rows = saved_selected
+
+		# Restore model combo selection (series/version are rebuilt empty).
+		series, _, version = (self._current_model_key or "").partition(":")
+		if series:
+			self.series_var.set(series)
+		if version:
+			self.version_var.set(version)
+		self._refresh_model_list()
+		self._refresh_stats_strip()
+
+		# Restore pagination / scroll position from saved state.
+		if self._saved_table_state:
+			self._page = self._saved_table_state.get("page", self._page)
+			self._selected_rows = set(self._saved_table_state.get("selected_rows", []))
+
+		# Redraw with existing data — no store reload, no width recompute.
+		self._draw_rows()
+		if self._saved_table_state:
+			saved_yview = self._saved_table_state.get("yview")
+			if saved_yview is not None:
+				self._data_canvas.after_idle(
+					lambda: self._data_canvas.yview_moveto(saved_yview[0]))
+			self._saved_table_state = None
+		self._draw_header()
+		self._refresh_filter_status()

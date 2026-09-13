@@ -1,0 +1,135 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""Persistent store for live trading predictions per model version.
+
+Each model version's latest prediction snapshot is stored in a JSON file,
+keyed by stock code.  The store also tracks which dataset date the
+predictions correspond to so incremental updates can detect staleness.
+"""
+
+import json
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any, Dict, List, Optional
+
+from env_setting import ROOT
+from utils.log_util import get_logger
+
+logger = get_logger("Lushan.live_store")
+
+LIVE_STORE_DIR = Path(ROOT) / "Lushan" / ".user_data"
+LIVE_STORE_FILE = LIVE_STORE_DIR / "live_trading.json"
+
+
+def _now_iso() -> str:
+    return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+class LiveTradingStore:
+    """JSON-backed store for live trading predictions.
+
+    Top-level structure::
+
+        {
+          "<model_key>": {
+            "meta": {
+              "dataset_latest_date": "2026-07-29",
+              "updated_at": "...",
+              "stock_count": 5183
+            },
+            "stocks": {
+              "sh.600000": {
+                "name": "浦发银行",
+                "position": 0,          # 0=空仓, 1=持仓
+                "terminal_return": 0.05, # PPO terminal return
+                "nav": 1.05,
+                "trade_count": 3,
+                "last_trade_return": 0.02,
+                "last_action": "observe",
+                "last_action_probs": {"buy": 0.1, "sell": 0.1, "hold": 0.3, "observe": 0.5},
+                "last_step_return": 0.001
+              }
+            }
+          }
+        }
+    """
+
+    def __init__(self, path: Optional[Path] = None):
+        self.path = Path(path or LIVE_STORE_FILE)
+        self.data: Dict[str, Any] = self._load()
+
+    # ---- IO ----
+    def _load(self) -> dict:
+        if not self.path.exists():
+            return {}
+        try:
+            with self.path.open("r", encoding="utf-8") as f:
+                data = json.load(f)
+            return data if isinstance(data, dict) else {}
+        except Exception:
+            return {}
+
+    def save(self):
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        with self.path.open("w", encoding="utf-8") as f:
+            json.dump(self.data, f, ensure_ascii=False, indent=2)
+
+    # ---- Query ----
+    def model_keys(self) -> List[str]:
+        return sorted(self.data.keys())
+
+    def has_model(self, model_key: str) -> bool:
+        return model_key in self.data
+
+    def dataset_latest_date(self, model_key: str) -> Optional[str]:
+        entry = self.data.get(model_key)
+        if not entry:
+            return None
+        return entry.get("meta", {}).get("dataset_latest_date")
+
+    def model_meta(self, model_key: str) -> dict:
+        """模型桶 meta（含 mode/portfolio 等扩展字段）。"""
+        entry = self.data.get(model_key)
+        return dict(entry.get("meta") or {}) if entry else {}
+
+    def stock_records(self, model_key: str) -> Dict[str, dict]:
+        entry = self.data.get(model_key)
+        if not entry:
+            return {}
+        return entry.get("stocks", {})
+
+    def stock_count(self, model_key: str) -> int:
+        return len(self.stock_records(model_key))
+
+    def carry_states_for_codes(self, model_key: str, codes: List[str]) -> List[Optional[dict]]:
+        """Return carry_state list aligned to *codes*.  Missing stocks → None."""
+        stocks = self.stock_records(model_key)
+        return [stocks.get(code, {}).get("carry_state") for code in codes]
+
+    # ---- Update ----
+    def update_model(
+        self,
+        model_key: str,
+        dataset_latest_date: str,
+        stock_records: Dict[str, dict],
+        seq_len: int = 0,
+        extra_meta: Optional[dict] = None,
+    ):
+        """Replace all stock records for *model_key*（extra_meta 合并进 meta）。"""
+        meta = {
+            "dataset_latest_date": dataset_latest_date,
+            "updated_at": _now_iso(),
+            "stock_count": len(stock_records),
+            "seq_len": seq_len,
+        }
+        if extra_meta:
+            meta.update(extra_meta)
+        self.data[model_key] = {
+            "meta": meta,
+            "stocks": stock_records,
+        }
+        self.save()
+        logger.info(
+            "live store updated: model=%s date=%s stocks=%d",
+            model_key, dataset_latest_date, len(stock_records),
+        )

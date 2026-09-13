@@ -1,0 +1,258 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""实盘详情视图: stock list + K-line chart (assembled from mixins)."""
+
+import tkinter as tk
+from tkinter import BOTH, LEFT, RIGHT, TOP, X, StringVar
+import customtkinter as ctk
+from typing import Callable, Optional
+
+import pandas as pd
+
+from Lushan.app.live.common import compute_snapshot_stats
+from Lushan.data.live_store import LiveTradingStore
+from Lushan.data.manager import DataManager
+from Lushan.pipelines.data import compute_seq_len
+from Lushan.ui.theme import CHART_THEMES, CTkColors, FONT_FAMILY, get_current_colors, register_theme_callback, c, current_chart_theme_key
+from utils.log_util import get_logger
+
+from Lushan.app.live_detail.chart_panel import ChartPanelMixin
+from Lushan.app.live_detail.stock_list import StockListMixin
+
+logger = get_logger("Lushan.live_detail.view")
+
+
+class LiveDetailView(StockListMixin, ChartPanelMixin):
+	"""实盘详情: left stock list + right K-line chart with trade markers."""
+
+	def __init__(
+		self,
+		parent: tk.Widget,
+		app,
+		store: LiveTradingStore,
+		model_key: str,
+		chart_theme_key: str = "dark",
+		on_back: Optional[Callable] = None,
+		initial_code: Optional[str] = None,
+		filtered_stock_codes: Optional[list[str]] = None,
+		outer_sort_column: str = "terminal_return",
+		outer_sort_reverse: bool = True):
+		self.parent = parent
+		self.app = app
+		self.store = store
+		self.data = DataManager()
+		self.model_key = model_key
+		self.chart_theme_key = chart_theme_key
+		self._on_back = on_back
+		self._initial_code = initial_code
+		self._selected_code: Optional[str] = None
+		self._subchart_metric_key = "volume"
+		self._sort_column = outer_sort_column
+		self._sort_reverse = outer_sort_reverse
+		self._stock_list_rows: list[dict] = []
+		self._selected_idx = -1
+		self._last_date: str = ""
+		self._seq_len: int = 0
+		self._filtered_stock_codes: Optional[list[str]] = filtered_stock_codes
+		# Viewport state for K-line horizontal scrolling.
+		self._full_df: Optional[pd.DataFrame] = None
+		self._full_markers: list[dict] = []
+		self._view_start: int = 0
+		self._view_window: int = 80  # visible bar count
+		self._drag_start_x: Optional[int] = None
+		self._drag_start_view: int = 0
+		self._was_dragging: bool = False
+		self._stock_filter_code: str = ""
+
+		# Hide all children of parent.
+		for w in self.parent.winfo_children():
+			w.pack_forget()
+
+		self._build_ui()
+		self._try_load()
+
+	def _build_ui(self):
+		# Top bar.
+		topbar = ctk.CTkFrame(self.parent, fg_color=CTkColors.TOPBAR_BG, height=80)
+		topbar.pack(side=TOP, fill=X)
+		topbar.pack_propagate(False)
+
+		self.btn_back = ctk.CTkButton(
+			topbar, text="← 返回实盘",
+			fg_color=CTkColors.CARD_ALT_BG, text_color=CTkColors.TEXT,
+			hover_color=CTkColors.CARD_BG,
+			font=(FONT_FAMILY, 11, "bold"), command=self._back)
+		self.btn_back.pack(side=LEFT, padx=(16, 8))
+
+		self._title_var = StringVar(value=f"实盘详情 — {self.model_key}")
+		ctk.CTkLabel(
+			topbar, textvariable=self._title_var,
+			fg_color=CTkColors.TOPBAR_BG, text_color=CTkColors.ACCENT_TEXT,
+			font=(FONT_FAMILY, 13, "bold")).pack(side=LEFT, padx=(8, 16))
+
+		self._detail_status_var = StringVar(value="正在加载数据…")
+		ctk.CTkLabel(
+			topbar, textvariable=self._detail_status_var,
+			fg_color=CTkColors.TOPBAR_BG, text_color=CTkColors.MUTED,
+			font=(FONT_FAMILY, 11)).pack(side=LEFT, padx=(0, 16))
+
+		# Right-side controls: filter and sort.
+		controls_frame = ctk.CTkFrame(topbar, fg_color=CTkColors.TOPBAR_BG)
+		controls_frame.pack(side=RIGHT, padx=(0, 16))
+
+		self.btn_stock_filter = ctk.CTkButton(
+			controls_frame, text="筛选股票",
+			fg_color=CTkColors.CARD_ALT_BG, text_color=CTkColors.TEXT,
+			hover_color=CTkColors.CARD_BG,
+			font=(FONT_FAMILY, 11, "bold"), height=32,
+			corner_radius=8, cursor="hand2", command=self._open_stock_filter)
+		self.btn_stock_filter.pack(side=LEFT, padx=(0, 8))
+
+		self._filter_label_var = StringVar(value="")
+		ctk.CTkLabel(
+			controls_frame, textvariable=self._filter_label_var,
+			fg_color=CTkColors.TOPBAR_BG, text_color=CTkColors.ACCENT_TEXT,
+			font=(FONT_FAMILY, 11, "bold")).pack(side=LEFT, padx=(0, 12))
+
+		self._sort_var = StringVar(value="总收益率↓")
+		sort_combo = ctk.CTkComboBox(
+			controls_frame, variable=self._sort_var, state="readonly",
+			font=(FONT_FAMILY, 11), width=140,
+			values=["总收益率↓", "总收益率↑", "净值↓", "净值↑", "交易次数↓", "交易次数↑", "π买↓", "π买↑", "π卖↓", "π卖↑", "π持↓", "π持↑", "π观↓", "π观↑", "代码↑"])
+		sort_combo.pack(side=LEFT)
+		sort_combo.bind("<<ComboboxSelected>>", self._on_sort_changed)
+
+		self._stock_count_var = StringVar(value="")
+		ctk.CTkLabel(
+			controls_frame, textvariable=self._stock_count_var,
+			fg_color=CTkColors.TOPBAR_BG, text_color=CTkColors.MUTED,
+			font=(FONT_FAMILY, 11)).pack(side=LEFT, padx=(12, 0))
+
+		# Main content: PanedWindow.
+		self._paned = tk.PanedWindow(
+			self.parent, orient=tk.HORIZONTAL, bg=c(CTkColors.BORDER_SOFT),
+			sashwidth=3, sashrelief=tk.FLAT, opaqueresize=True)
+		self._paned.pack(fill=BOTH, expand=True)
+		register_theme_callback(self._update_detail_theme)
+
+		# Left panel: stock list.
+		self._build_stock_list_panel()
+
+		# Right panel: chart.
+		self._build_chart_panel()
+
+		# Loading overlay.
+		self._build_loading_overlay()
+
+	def _update_detail_theme(self):
+		"""Update non-CTk widgets in the detail view to match the current theme.
+		Canvas bg is now handled by ThemedCanvas."""
+		tc = get_current_colors()
+		try:
+			self._paned.configure(bg=tc["BORDER_SOFT"])
+			self._draw_stock_list()
+		except Exception:
+			pass
+		# Sync chart theme with global appearance mode.
+		new_key = current_chart_theme_key()
+		if new_key != self.chart_theme_key:
+			self.chart_theme_key = new_key
+		chart_theme = CHART_THEMES.get(self.chart_theme_key, CHART_THEMES["dark"])
+		try:
+			self.figure.set_facecolor(chart_theme["figure_bg"])
+			self.canvas.get_tk_widget().configure(bg=chart_theme["figure_bg"])
+		except Exception:
+			pass
+		self._draw_chart_viewport()
+
+	def _build_loading_overlay(self):
+		self._loading_frame = ctk.CTkFrame(self.parent, fg_color=CTkColors.CARD_BG)
+		self._loading_visible = False
+
+	def _show_loading(self, message: str = "正在加载数据…"):
+		self._loading_frame.place(relx=0, rely=0, relwidth=1, relheight=1)
+		self._loading_frame.lift()
+		for w in self._loading_frame.winfo_children():
+			w.destroy()
+		ctk.CTkLabel(
+			self._loading_frame, text=message,
+			fg_color=CTkColors.CARD_BG, text_color=CTkColors.ACCENT_TEXT,
+			font=(FONT_FAMILY, 16, "bold")).place(relx=0.5, rely=0.45, anchor="center")
+		self._loading_sub_var = StringVar(value="")
+		ctk.CTkLabel(
+			self._loading_frame, textvariable=self._loading_sub_var,
+			fg_color=CTkColors.CARD_BG, text_color=CTkColors.MUTED,
+			font=(FONT_FAMILY, 12)).place(relx=0.5, rely=0.52, anchor="center")
+		self._loading_visible = True
+
+	def _update_loading(self, message: str):
+		if self._loading_visible:
+			self._loading_sub_var.set(message)
+
+	def _hide_loading(self):
+		self._loading_frame.place_forget()
+		self._loading_visible = False
+
+	def _try_load(self):
+		"""Try to use cached K-line data; fall back to background loading."""
+		entry = self.store.data.get(self.model_key, {})
+		meta = entry.get("meta", {})
+		# Use dataset_latest_date (model prediction data cutoff), NOT
+		# updated_at (save timestamp), so K-line and markers align.
+		self._last_date = meta.get("dataset_latest_date", "")
+		if not self._last_date:
+			updated_at_iso = meta.get("updated_at", "")
+			if updated_at_iso:
+				from datetime import datetime
+				updated_dt = datetime.fromisoformat(updated_at_iso.replace("Z", "+00:00"))
+				self._last_date = updated_dt.strftime("%Y-%m-%d")
+		if not self._last_date:
+			meta2 = self.data.get_dataset_meta()
+			self._last_date = str(meta2.get("latest_date", ""))[:10] if meta2 else ""
+
+		# Compute seq_len from history dates: cover from earliest buy/sell
+		# operation to last_date, so all markers fall within K-line range.
+		self._seq_len = compute_seq_len(
+			entry.get("stocks", {}), self._last_date, self.data.get_trade_date_list())
+
+		# No preloading — stock list comes from store (instant).
+		# K-line data is loaded on-demand per stock when selected.
+		self._on_ready()
+
+	def _on_ready(self):
+		"""Called when store data is available (no K-line preload needed)."""
+		stats = compute_snapshot_stats(self.store.stock_records(self.model_key))
+		meta = self.store.model_meta(self.model_key)
+		if str(meta.get("mode") or "") == "portfolio":
+			p = meta.get("portfolio") or {}
+
+			def _f(v, d=0.0):
+				return float(v) if isinstance(v, (int, float)) else d
+
+			self._detail_status_var.set(
+				f"组合口径 · 日期: {self._last_date} | N={meta.get('n_slots', '-')} | "
+				f"净值 {_f(p.get('port_final_nav'), 1.0):.4f} ({_f(p.get('port_total_return')) * 100:+.2f}%) | "
+				f"超额 {_f(p.get('port_excess_ret')) * 100:+.2f}% | 回撤 {_f(p.get('port_max_dd')) * 100:.1f}% | "
+				f"买 {_f(p.get('port_buys')):.0f} / 卖 {_f(p.get('port_sells')):.0f} | "
+				f"参与 {stats.get('traded', 0)} 只 / 全市场 {stats['n']} 只 | 持仓 {stats['held']}"
+			)
+		else:
+			self._detail_status_var.set(
+				f"日期: {self._last_date} | seq_len: {self._seq_len} | 预测: {stats['n']}只 | "
+				f"持仓 {stats['held']} | 最新日买 {stats['buys']} / 卖 {stats['sells']} | "
+				f"均收益 {stats['mean_ret'] * 100:+.2f}% | 正收益 {stats['pos_ratio'] * 100:.0f}%"
+			)
+		self._title_var.set(f"实盘详情 — {self.model_key}")
+		# 两种口径都要装填股票列表：组合桶若早退不装填 ⇒ 列表空、不自动选股 ⇒ K 线空白。
+		self._populate_stock_list()
+
+	def _on_data_error(self, err_msg: str):
+		self._hide_loading()
+		self._detail_status_var.set(f"加载失败: {err_msg}")
+
+	def _back(self):
+		# Restore parent children.
+		for w in self.parent.winfo_children():
+			w.destroy()
+		if self._on_back:
+			self._on_back()
