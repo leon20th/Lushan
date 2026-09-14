@@ -379,33 +379,17 @@ class LiveSidebarMixin:
 		return {_normalize_code(c) for c in wl["codes"]} if wl else set()
 
 	def _get_limit_codes(self, direction: str) -> set:
-		"""Get stock codes that hit limit-up/down on the latest trading date."""
-		# Get latest date from dataset meta.
+		"""Get stock codes that hit limit-up/down on the latest trading date.
+
+		数据源: updown_limit.parquet（LimitReasonStore），随 run.sh 流水线自动更新。"""
 		meta = self.data.get_dataset_meta()
-		latest = str(meta.get("latest_date", ""))[:10]
+		latest = str(meta.get("latest_date", ""))[:10].replace("-", "")
 		if not latest:
 			return set()
-		# Normalize to YYYYMMDD for comparison.
-		latest_key = latest.replace("-", "")
-		codes = set()
-		if direction == "up":
-			idx = self.data.get_uplimit_index()
-			for code, info in idx.items():
-				if isinstance(info, dict) and info.get("last_uplimit_date", "") == latest:
-					codes.add(code)
-		else:
-			# Use limit_reason_store for down-limit detection.
-			store = self.data.get_limit_reason_store()
-			# We need to scan all stocks — limit_reason_store is date-keyed.
-			# Try to load the down-limit data for today.
-			try:
-				# Access internal cache to get all codes for the date.
-				store._load("down")  # ensure loaded
-				day_map = store._cache["down"]["data"].get(latest_key, {})
-				codes = set(day_map.keys())
-			except Exception:
-				pass
-		return codes
+		try:
+			return self.data.get_limit_reason_store().codes_by_date(direction, latest)
+		except Exception:
+			return set()
 
 	def _apply_category_and_redraw(self):
 		"""Re-filter and redraw after category change (no data reload)."""

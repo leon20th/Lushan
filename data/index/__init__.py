@@ -2,21 +2,12 @@
 # -*- coding: utf-8 -*-
 """data_index — 本地数据索引包。
 
-为 scrap_data 下的各类数据提供快速本地索引（涨停、跌停、异动等）。
+涨跌停原因 / 名单统一来自 AshareData 特征管线的 updown_limit.parquet
+（见 limit_reason_store）。
 """
 
-from Lushan.data.index.zhangdieting_index import (
-    build_uplimit_index,
-    load_uplimit_index,
-    query_uplimit,
-    query_uplimit_batch,
-    uplimit_index_to_dataframe,
-)
+from Lushan.data.index.limit_reason_store import LimitReasonStore
 
 __all__ = [
-    "build_uplimit_index",
-    "load_uplimit_index",
-    "query_uplimit",
-    "query_uplimit_batch",
-    "uplimit_index_to_dataframe",
+    "LimitReasonStore",
 ]

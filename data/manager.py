@@ -28,9 +28,8 @@ class DataManager:
     使用方式::
 
         dm = DataManager()
-        index = dm.get_uplimit_index()
+        hits = dm.get_uplimit_index()
         dm.reload_all()        # 清除全部缓存并重新加载
-        dm.build_all()         # 构建全部可构建数据
     """
 
     # ==================================================================
@@ -48,16 +47,13 @@ class DataManager:
         # ---- 实盘预测存储 ----
         self._store = LiveTradingStore()
 
-        # ---- 涨跌停概念索引 ----
-        self._uplimit_index: Optional[dict] = None
-
         # ---- 交易日列表 ----
         self._trade_dates: Optional[List[str]] = None
 
         # ---- 数据集元信息 ----
         self._dataset_meta: Optional[dict] = None
 
-        # ---- 涨跌停原因索引 ----
+        # ---- 涨跌停索引（原因 + 名单，parquet 数据源） ----
         self._limit_reason_store: Optional[LimitReasonStore] = None
 
         # ---- 自选股分类 ----
@@ -71,10 +67,9 @@ class DataManager:
     # ==================================================================
     def load_all(self):
         """Eager-load all lazy data.  Call during splash screen or init."""
-        self.get_uplimit_index()
+        self.get_limit_reason_store()
         self.get_trade_dates()
         self.get_dataset_meta()
-        self.get_limit_reason_store()
         self.get_watchlist_store()
         logger.info("all data loaded")
 
@@ -105,68 +100,20 @@ class DataManager:
         self._store.save()
 
     # ==================================================================
-    # uplimit_index — 涨跌停概念索引
+    # uplimit_index — 最近一次涨停索引（parquet 数据源，见 limit_reason_store）
     # ==================================================================
     def get_uplimit_index(self) -> dict:
-        """获取涨跌停概念索引（惰性加载，自动检测过期并重建）。"""
-        if self._uplimit_index is None:
-            self._load_uplimit_index()
-        # Auto-rebuild if index doesn't cover the latest trading date.
-        if self._uplimit_index and self._index_is_stale(self._uplimit_index):
-            logger.info("uplimit_index is stale — triggering rebuild")
-            self.build_uplimit_index()
-        return self._uplimit_index or {}
-
-    def _index_is_stale(self, index: dict) -> bool:
-        """Check if the newest date in the index is older than the uniform_data
-        meta latest_date."""
-        if not index:
-            return False
-        meta = self.get_dataset_meta()
-        latest = str(meta.get("latest_date", ""))[:10]
-        if not latest:
-            return False
-        max_date = ""
-        for info in index.values():
-            if isinstance(info, dict):
-                d = info.get("last_uplimit_date", "")
-                if d > max_date:
-                    max_date = d
-        return max_date and max_date < latest
-
-    def _load_uplimit_index(self):
+        """{6位代码: {last_uplimit_date, last_uplimit_conception}} — 每只股票
+        最后一次涨停。数据源为 updown_limit.parquet，随 build_all_feature 增量
+        更新，无需单独构建。"""
+        store = self.get_limit_reason_store()
         try:
-            from Lushan.data.index.zhangdieting_index import (
-                load_uplimit_index,
-            )
-            self._uplimit_index = load_uplimit_index()
-            logger.info("uplimit_index loaded: %d entries",
-                        len(self._uplimit_index))
+            return {code: {"last_uplimit_date": f"{d[:4]}-{d[4:6]}-{d[6:]}",
+                           "last_uplimit_conception": payload.get("reason_text", "")}
+                    for code, (d, payload) in store.latest_hits("up").items()}
         except Exception:
-            logger.warning("failed to load uplimit_index")
-            self._uplimit_index = {}
-
-    def build_uplimit_index(self):
-        """重建涨跌停概念索引（可能耗时，强制重扫 CSV）。"""
-        try:
-            from Lushan.data.index.zhangdieting_index import (
-                build_uplimit_index,
-            )
-            # force_rebuild=True: rescan CSVs, don't reuse stale pickle cache.
-            new_index = build_uplimit_index(force_rebuild=True)
-            self._uplimit_index = new_index
-            logger.info("uplimit_index rebuilt: %d entries", len(new_index))
-        except Exception:
-            logger.exception("failed to build uplimit_index")
-
-    def reload_uplimit_index(self):
-        """清除缓存并重新加载。"""
-        self._uplimit_index = None
-        self._load_uplimit_index()
-
-    def set_uplimit_index(self, data: dict):
-        """直接设置涨跌停概念索引。"""
-        self._uplimit_index = data
+            logger.exception("failed to load uplimit_index")
+            return {}
 
     # ==================================================================
     # trade_dates — 交易日列表
@@ -226,7 +173,9 @@ class DataManager:
     # limit_reason — 涨跌停原因索引
     # ==================================================================
     def get_limit_reason_store(self) -> LimitReasonStore:
-        """获取涨跌停原因索引存储（session 内惰性初始化一次）。"""
+        """获取涨跌停原因索引存储（session 内惰性初始化一次）。
+
+        内部按 parquet mtime 自动重载，无需显式 build/reload。"""
         if self._limit_reason_store is None:
             self._limit_reason_store = LimitReasonStore()
         return self._limit_reason_store
@@ -235,34 +184,6 @@ class DataManager:
                          direction: str) -> Optional[dict]:
         """快捷查询：股票在某交易日的涨跌停原因。"""
         return self.get_limit_reason_store().get_reason(code, trade_date, direction)
-
-    def build_limit_reason(self):
-        """重建涨跌停原因索引 JSON 文件（可能耗时）。
-
-        调用 data_process 中的 index_builders 和 dietingban_builder。
-        """
-        try:
-            from RegimeFramework.datautils.dataloaders.data_process.index_builders import (
-                build_zhangting_reason_index,
-            )
-            from RegimeFramework.datautils.dataloaders.data_process.dietingban_builder import (
-                build_dietingban_reason_index,
-            )
-            build_zhangting_reason_index()
-            build_dietingban_reason_index()
-            logger.info("limit_reason indexes rebuilt")
-            # Force LimitReasonStore to reload (clears mtime cache).
-            self._limit_reason_store = LimitReasonStore()
-        except Exception:
-            logger.exception("failed to build limit_reason indexes")
-
-    def reload_limit_reason(self):
-        """清除涨跌停原因索引缓存（下次访问时自动按 mtime 重载）。"""
-        self._limit_reason_store = LimitReasonStore()
-
-    def set_limit_reason(self):
-        """涨跌停原因由构建管线产生，不支持直接设置。"""
-        pass
 
     # ==================================================================
     # watchlist — 自选股分类
@@ -310,30 +231,11 @@ class DataManager:
         return _fn(codes)
 
     # ==================================================================
-    # 统一操作 — build_all / reload_all
+    # 统一操作 — reload_all
     # ==================================================================
-    def build_all(self):
-        """构建全部可构建的数据源。
-
-        可构建的数据源: uplimit_index, limit_reason
-        不可构建（外部数据）: live_store, trade_dates, dataset_meta
-        """
-        logger.info("DataManager.build_all: starting...")
-        for name, build_fn in [
-            ("uplimit_index", self.build_uplimit_index),
-            ("limit_reason", self.build_limit_reason),
-        ]:
-            try:
-                logger.info("  building %s ...", name)
-                build_fn()
-            except Exception:
-                logger.exception("  FAILED: %s", name)
-        logger.info("DataManager.build_all: done")
-
     def reload_all(self):
         """清除全部缓存并重新加载所有数据源。"""
         logger.info("DataManager.reload_all: clearing all caches...")
-        self._uplimit_index = None
         self._trade_dates = None
         self._dataset_meta = None
         self._limit_reason_store = None
@@ -342,7 +244,6 @@ class DataManager:
         self._store = LiveTradingStore()
 
         # Trigger reloads.
-        self._load_uplimit_index()
         self._load_trade_dates()
         self._load_dataset_meta()
         self.get_limit_reason_store()

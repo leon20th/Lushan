@@ -8,7 +8,7 @@ import threading
 
 from Lushan.ui.theme import CTkColors
 from Lushan.ui.dialogs import (
-	show_alert, ask_date_range)
+	show_alert, ask_date_range, ask_yes_no)
 from AshareData.utils.log_util import get_logger
 from Lushan.pipelines.predict import (
 	int_to_datestr, run_live_prediction, run_live_prediction_portfolio)
@@ -92,9 +92,13 @@ class LivePredictMixin:
 		else:
 			msg += f"\n默认区间: {default_start} ~ {default_end}（最近30个交易日）"
 		if is_portfolio:
-			msg += (f"\n口径: 组合 N={profile.get('n_slots', 8)} · "
+			msg += (f"\n口径: 资金池 N={profile.get('n_slots', 8)} · "
 					f"费 {profile.get('fee_buy_bps', 0)}/{profile.get('fee_sell_bps', 0)}bps"
 					f"（共享资金池 + 名额，按区间整段重放）")
+		else:
+			msg += (f"\n口径: 单票资金 · "
+					f"费 {profile.get('fee_buy_bps', 0)}/{profile.get('fee_sell_bps', 0)}bps"
+					f"（每票独立账户）")
 		msg += "\n\n预测约5000只股票，需要一些时间。"
 		chosen = ask_date_range(self.app.root, "实盘预测", msg,
 								default_start=default_start, default_end=default_end)
@@ -190,7 +194,9 @@ class LivePredictMixin:
 						self.app.machine, self.store, self.data,
 						model_key, start_date, end_date,
 						cancel_event=cancel_event,
-						progress_queue=progress_queue)
+						progress_queue=progress_queue,
+						fee_buy_bps=float(profile.get("fee_buy_bps") or 0.0),
+						fee_sell_bps=float(profile.get("fee_sell_bps") or 0.0))
 					extra = None
 				# 任务终态必须完备：done / cancelled / error 恰好到达其一（缺失⇔ UI 卡死）。
 				if cancel_event.is_set():
@@ -207,6 +213,28 @@ class LivePredictMixin:
 
 		threading.Thread(target=_worker, daemon=True).start()
 		self._drain_prediction_progress()
+
+	def _on_clear_records_clicked(self):
+		"""清空当前模型桶的实盘记录；下次「更新实盘」回到默认最近 30 天区间。"""
+		model_key = self._current_model_key or self.app.machine.model_key
+		if self._prediction_running:
+			show_alert(self.app.root, "预测运行中", "请先终止/等待实盘更新完成后再清空。", level="warn")
+			return
+		if not any(str(k).partition(":")[0] == str(model_key).partition(":")[0]
+				   for k in self.store.model_keys()):
+			show_alert(self.app.root, "无实盘记录", f"{model_key} 尚无实盘记录可清空。", level="info")
+			return
+		if not ask_yes_no(self.app.root, "清空实盘记录",
+						f"将删除 {model_key} 的全部实盘记录（历史与持仓快照），不可恢复。\n"
+						f"清空后下次「更新实盘」默认区间重置为最近 30 个交易日。",
+						ok_text="清空", cancel_text="取消"):
+			return
+		if self.store.clear_model(model_key):
+			self.status_var.set(f"已清空 {model_key} 的实盘记录")
+		else:
+			self.status_var.set(f"{model_key} 无单独桶（未删除任何记录）")
+		self._populate_treeview()
+		self._refresh_stats_strip()
 
 	def _set_prediction_button_running(self, text: str):
 		"""Turn the update button into a running/cancel indicator."""
@@ -300,22 +328,8 @@ class LivePredictMixin:
 				self._detail_view.refresh_stock_list(model_key)
 			except Exception:
 				pass
-		# Rebuild 今日涨停/跌停 indexes in background to reflect latest data.
-		threading.Thread(
-			target=lambda: self._rebuild_indexes_after_update(),
-			daemon=True).start()
+		# 涨跌停索引直接读 updown_limit.parquet（mtime 自动重载），无需重建。
+		if self._active_category in ("__up__", "__down__"):
+			self._apply_category_and_redraw()
 		show_alert(self.app.root, "更新完成",
 			f"模型 {model_key} 实盘数据已更新。\n日期: {date}\n股票数: {len(stock_records)}", level="info")
-
-	def _rebuild_indexes_after_update(self):
-		"""Rebuild uplimit + limit_reason indexes after live data update."""
-		try:
-			logger.info("rebuilding indexes after live update...")
-			self.data.build_uplimit_index()
-			self.data.build_limit_reason()
-			# Refresh category filter if viewing 今日涨停/跌停.
-			if self._active_category in ("__up__", "__down__"):
-				self.app.root.after(0, self._apply_category_and_redraw)
-			logger.info("indexes rebuilt successfully")
-		except Exception:
-			logger.exception("index rebuild after update failed")

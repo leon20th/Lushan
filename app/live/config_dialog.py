@@ -3,35 +3,41 @@
 """实盘「详细配置」面板：系列可见性 + 每系列实盘口径。
 
 默认值（内置、用户不可见）见 data/live_config.py：
-  - 默认只显示 g6c64 / g10v18b，其他系列需在此手动勾选
-  - g6c64 默认组合口径（N=8，费 2.5/12.5bps）；g10v18b 默认无费口径
+  - 默认只显示 g13dual10f，其他系列需在此手动勾选
+  - 打开时默认选中**实盘页当前模型**，并载入其在用口径
+  - 「恢复默认」优先恢复到模型的**训练配置**（params.json），失败才回落内置默认
+口径两种：单票资金（每票独立账户，可选费用）/ 资金池（共享现金 + N 名额 + 费用）。
 """
 
 from tkinter import BooleanVar, StringVar, X
 import customtkinter as ctk
 
 from Lushan.data.live_config import (
-    DEFAULT_VISIBLE_SERIES, default_profile)
+    DEFAULT_VISIBLE_SERIES, default_profile, training_profile)
 from Lushan.ui.theme import CTkColors, FONT_FAMILY
 from Lushan.ui.dialogs import (
-    create_styled_dialog, finalize_styled_dialog, show_alert)
+    ask_yes_no, create_styled_dialog, finalize_styled_dialog, show_alert)
 from AshareData.utils.log_util import get_logger
 
 logger = get_logger("Lushan.live.config_dialog")
 
-MODE_LABELS = {"perstock": "无费口径（每票独立）", "portfolio": "组合口径（资金池）"}
+MODE_LABELS = {"perstock": "单票资金（每票独立账户）", "portfolio": "资金池（共享现金+名额）"}
 LABEL_TO_MODE = {v: k for k, v in MODE_LABELS.items()}
 
 
-def open_live_config_dialog(parent, live_config, all_series, on_saved=None):
-    """打开详细配置面板。all_series=注册表内全部系列；on_saved=保存后回调。"""
-    dialog, card = create_styled_dialog(parent, title="实盘详细配置", width=680, height=540)
+def open_live_config_dialog(parent, live_config, all_series, on_saved=None, store=None,
+                            current_series=None):
+    """打开详细配置面板。all_series=注册表内全部系列；on_saved=保存后回调；
+    store=LiveTradingStore（保存时若口径变更，提示清空该系列历史实盘记录）；
+    current_series=实盘页当前选中的系列（面板默认选中它并载入其在用口径）。"""
+    # 高度传小值：真实高度在 finalize 时按内容需求高自适应（fit 取 max(内容高, 此值)）。
+    dialog, card = create_styled_dialog(parent, title="实盘详细配置", width=680, height=300)
 
     ctk.CTkLabel(card, text="实盘详细配置", fg_color=CTkColors.CARD_BG,
                  text_color=CTkColors.TEXT, font=(FONT_FAMILY, 16, "bold")) \
         .pack(anchor="w", padx=24, pady=(18, 2))
     ctk.CTkLabel(card,
-                 text="默认仅显示 g6c64 / g10v18b；勾选其他系列后实盘页可选。"
+                 text="默认仅显示 g13dual10f；勾选其他系列后实盘页可选。"
                       "实盘口径决定「更新实盘」的执行与记账方式。",
                  fg_color=CTkColors.CARD_BG, text_color=CTkColors.MUTED,
                  font=(FONT_FAMILY, 11)).pack(anchor="w", padx=24, pady=(0, 10))
@@ -66,7 +72,7 @@ def open_live_config_dialog(parent, live_config, all_series, on_saved=None):
     draft = {}  # series -> profile（面板内暂存，保存时落盘）
 
     series_var = StringVar(value=next(
-        (s for s in DEFAULT_VISIBLE_SERIES if s in all_series),
+        (s for s in [current_series, *DEFAULT_VISIBLE_SERIES] if s in all_series),
         all_series[0] if all_series else ""))
     mode_var = StringVar(value=MODE_LABELS["perstock"])
     n_var = StringVar(value="8")
@@ -81,8 +87,12 @@ def open_live_config_dialog(parent, live_config, all_series, on_saved=None):
             fs = max(0.0, float(fs_var.get() or 0))
         except ValueError:
             return None
-        return {"mode": LABEL_TO_MODE.get(mode_var.get(), "perstock"), "n_slots": n,
-                "fee_buy_bps": fb, "fee_sell_bps": fs, "sizing_mode": "cash_over_rem"}
+        mode = LABEL_TO_MODE.get(mode_var.get(), "perstock")
+        prof = {"mode": mode, "fee_buy_bps": fb, "fee_sell_bps": fs}
+        if mode == "portfolio":   # 名额/资金分配只属于资金池口径
+            prof["n_slots"] = n
+            prof["sizing_mode"] = "cash_over_rem"
+        return prof
 
     def _load_profile(_value=None):
         s = series_var.get()
@@ -92,6 +102,12 @@ def open_live_config_dialog(parent, live_config, all_series, on_saved=None):
         fb_var.set(f"{float(p.get('fee_buy_bps') or 0):g}")
         fs_var.set(f"{float(p.get('fee_sell_bps') or 0):g}")
         status_var.set("")
+        _sync_slots_enabled()
+
+    def _sync_slots_enabled(_value=None):
+        # 名额（cap）只属于资金池口径；单票资金下置灰。
+        n_entry.configure(state="normal" if mode_var.get() == MODE_LABELS["portfolio"]
+                         else "disabled")
 
     def _apply():
         s = series_var.get()
@@ -101,16 +117,19 @@ def open_live_config_dialog(parent, live_config, all_series, on_saved=None):
             return
         draft[s] = prof
         if prof["mode"] == "portfolio":
-            status_var.set(f"已应用：{s} → 组合口径 N={prof['n_slots']}，"
+            status_var.set(f"已应用：{s} → 资金池 N={prof['n_slots']}，"
                            f"费 {prof['fee_buy_bps']:g}/{prof['fee_sell_bps']:g}bps")
         else:
-            status_var.set(f"已应用：{s} → 无费口径（每票独立账户，不扣费）")
+            status_var.set(f"已应用：{s} → 单票资金（每票独立账户），"
+                           f"费 {prof['fee_buy_bps']:g}/{prof['fee_sell_bps']:g}bps")
 
     def _reset():
         s = series_var.get()
-        draft[s] = default_profile(s)
+        p = training_profile(s) or default_profile(s)
+        draft[s] = p
         _load_profile()
-        status_var.set(f"已恢复内置默认：{s}")
+        src = "模型训练配置" if training_profile(s) else "内置默认"
+        status_var.set(f"已恢复到{src}：{s}")
 
     def _save():
         checked = [s for s in all_series if vis_vars[s].get()]
@@ -120,9 +139,29 @@ def open_live_config_dialog(parent, live_config, all_series, on_saved=None):
         preferred = [s for s in DEFAULT_VISIBLE_SERIES if s in checked]
         visible = preferred + [s for s in checked if s not in preferred]
         live_config.set_visible_series(visible)
-        for s, prof in draft.items():
+
+        def _norm(p):   # 名额/分配只属于资金池：单票资金比对时剔除（防内置残留键假差异）
+            p = dict(p)
+            if p.get("mode") != "portfolio":
+                p.pop("n_slots", None)
+                p.pop("sizing_mode", None)
+            return p
+
+        changed = [(s, prof) for s, prof in draft.items()
+                   if _norm(prof) != _norm(live_config.profile(s))]
+        for s, prof in changed:
             live_config.set_profile(s, prof)
         live_config.save()
+        # 口径变更且该系列已有实盘记录 → 提醒清空（旧记录按旧口径记账，不可比）。
+        if store is not None and changed:
+            hits = [s for s, _ in changed
+                    if any(str(k).partition(":")[0] == s for k in store.model_keys())]
+            for s in hits:
+                if ask_yes_no(dialog, "口径已变更",
+                              f"{s} 的实盘口径与之前不同，历史实盘记录按旧口径记账、已不可比。\n"
+                              f"是否清空 {s} 的全部实盘记录？（下次「更新实盘」会按新口径重建）",
+                              ok_text="清空记录", cancel_text="保留"):
+                    store.clear_series(s)
         logger.info("live config saved: visible=%s profiles=%d", visible, len(draft))
         dialog.destroy()
         if on_saved:
@@ -138,15 +177,16 @@ def open_live_config_dialog(parent, live_config, all_series, on_saved=None):
     ctk.CTkLabel(row1, text="口径", fg_color=CTkColors.CARD_ALT_BG,
                  text_color=CTkColors.MUTED, font=(FONT_FAMILY, 11)).pack(side="left")
     ctk.CTkComboBox(row1, variable=mode_var, values=list(MODE_LABELS.values()),
-                    state="readonly", font=(FONT_FAMILY, 12, "bold"), width=190) \
+                    state="readonly", font=(FONT_FAMILY, 12, "bold"), width=190,
+                    command=_sync_slots_enabled) \
         .pack(side="left", padx=(6, 0))
 
     row2 = ctk.CTkFrame(prof_box, fg_color=CTkColors.CARD_ALT_BG)
     row2.pack(fill=X, padx=12, pady=(0, 6))
-    ctk.CTkLabel(row2, text="组合名额 N", fg_color=CTkColors.CARD_ALT_BG,
+    ctk.CTkLabel(row2, text="名额 N（仅资金池）", fg_color=CTkColors.CARD_ALT_BG,
                  text_color=CTkColors.MUTED, font=(FONT_FAMILY, 11)).pack(side="left")
-    ctk.CTkEntry(row2, textvariable=n_var, width=54, font=(FONT_FAMILY, 12)) \
-        .pack(side="left", padx=(6, 14))
+    n_entry = ctk.CTkEntry(row2, textvariable=n_var, width=54, font=(FONT_FAMILY, 12))
+    n_entry.pack(side="left", padx=(6, 14))
     ctk.CTkLabel(row2, text="买费 bps", fg_color=CTkColors.CARD_ALT_BG,
                  text_color=CTkColors.MUTED, font=(FONT_FAMILY, 11)).pack(side="left")
     ctk.CTkEntry(row2, textvariable=fb_var, width=54, font=(FONT_FAMILY, 12)) \
@@ -168,6 +208,8 @@ def open_live_config_dialog(parent, live_config, all_series, on_saved=None):
                  text_color=CTkColors.ACCENT_TEXT, font=(FONT_FAMILY, 11)) \
         .pack(anchor="w", padx=12, pady=(0, 10))
 
+    _load_profile()  # 初始即载入当前选中系列的在用口径（而非硬编码默认值）
+
     # ---- 底部按钮 ----
     btn_row = ctk.CTkFrame(card, fg_color=CTkColors.CARD_BG)
     btn_row.pack(fill=X, padx=24, pady=(4, 16))
@@ -183,5 +225,9 @@ def open_live_config_dialog(parent, live_config, all_series, on_saved=None):
                              font=(FONT_FAMILY, 11, "bold"), height=34, corner_radius=8)
     save_btn.pack(side="right")
 
-    finalize_styled_dialog(parent, dialog, 680, 540, focus_widget=save_btn)
+    # 高度自适应：fit 前 card 尚未关闭 propagate，winfo_reqheight = 标题栏+内容+按钮的自然高；
+    # fit() 再以主窗口高度封顶（不会超出屏幕）。
+    parent.update_idletasks()
+    finalize_styled_dialog(parent, dialog, 680, max(320, dialog.card.winfo_reqheight()),
+                           focus_widget=save_btn)
     _load_profile()

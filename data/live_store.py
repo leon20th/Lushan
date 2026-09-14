@@ -133,3 +133,26 @@ class LiveTradingStore:
             "live store updated: model=%s date=%s stocks=%d",
             model_key, dataset_latest_date, len(stock_records),
         )
+
+    # ---- Clear ----
+    def clear_model(self, model_key: str) -> bool:
+        """删除单个模型版本桶（<series>:<ckpt>）并落盘；不存在返回 False。"""
+        if model_key not in self.data:
+            return False
+        self.data.pop(model_key, None)
+        self.save()
+        logger.info("live store cleared: model=%s", model_key)
+        return True
+
+    def clear_series(self, series: str) -> int:
+        """删除某系列全部版本桶（<series>:*）并落盘；返回删除的桶数。"""
+        keys = [k for k in self.data if str(k).partition(":")[0] == series]
+        for k in keys:
+            self.data.pop(k, None)
+        if keys:
+            self.save()
+            logger.info("live store cleared: series=%s buckets=%d", series, len(keys))
+        return len(keys)
+
+    def has_series(self, series: str) -> bool:
+        return any(str(k).partition(":")[0] == series for k in self.data)

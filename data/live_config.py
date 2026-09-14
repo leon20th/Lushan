@@ -4,14 +4,16 @@
 
 - DEFAULT_VISIBLE_SERIES：实盘页「系列」下拉**默认只显示这些系列**；
   其余注册模型默认隐藏，需在「详细配置」面板里手动勾选后才出现。
+- last_model：实盘页**最近一次选择的系列:版本**（刷新/切换/重开后默认恢复）。
 - BUILTIN_PROFILES：每个系列的**内置实盘口径**（默认不展示、不可见）：
-    g6c64   = 组合口径（共享现金池 + N 名额 + 双边费用，与评估口径一致）
-    g10v18b = 无费口径（每票独立账户、不扣费，信号视图）
+    仅 g13dual10f = 单票资金 + 双边费用（与训练口径一致）；
+    其余系列走 DEFAULT_PROFILE（无费 perstock 信号视图）。
 - 用户在「详细配置」里的改动持久化到 .user_data/live_config.json（覆盖内置默认）。
 
 口径 mode 语义：
-    perstock  — 每票独立账户逐日回放（LoaderPPO.rollout；无共享资金池、无费用）
-    portfolio — 组合模拟（run_eval_portfolio 同一账本：N 名额 + 共享现金池 + 双边费用）
+    perstock  — 单票资金：每票独立账户逐日回放（LoaderPPO.rollout；无共享资金池/名额，
+                可选双边费用：每笔交易按费率扣减该票净值）
+    portfolio — 资金池：组合模拟（run_eval_portfolio 同一账本：N 名额 + 共享现金池 + 双边费用）
 """
 
 import json
@@ -25,17 +27,13 @@ LIVE_CONFIG_FILE = (
 )
 
 # 默认可见系列（其余隐藏；详细配置面板可修改）
-DEFAULT_VISIBLE_SERIES: List[str] = ["g6c64", "g10v18b"]
+DEFAULT_VISIBLE_SERIES: List[str] = ["g13dual10f"]
 
 # 内置实盘口径（用户不可见；详细配置里可覆盖）
+# g13（v18b 带摩擦，训练无名额）= 单票资金双边费（与 params.json 训练口径一致）。
 BUILTIN_PROFILES: Dict[str, dict] = {
-    "g6c64": {
-        "mode": "portfolio", "n_slots": 8,
-        "fee_buy_bps": 2.5, "fee_sell_bps": 12.5,
-        "sizing_mode": "cash_over_rem",
-    },
-    "g10v18b": {
-        "mode": "perstock", "fee_buy_bps": 0.0, "fee_sell_bps": 0.0,
+    "g13dual10f": {
+        "mode": "perstock", "fee_buy_bps": 2.5, "fee_sell_bps": 12.5,
     },
 }
 
@@ -46,10 +44,36 @@ _PROFILE_KEYS = ("mode", "n_slots", "fee_buy_bps", "fee_sell_bps", "sizing_mode"
 
 
 def default_profile(series: str) -> dict:
-    """内置默认口径（g6c64=组合 / g10v18b=无费；其他系列=无费 perstock）。"""
+    """内置默认口径（g13dual10f=单票资金双边费；其他系列=无费 perstock）。"""
     base = dict(DEFAULT_PROFILE)
     base.update(BUILTIN_PROFILES.get(str(series).partition(":")[0], {}))
     return base
+
+
+def training_profile(series: str) -> Optional[dict]:
+    """系列模型目录 params.json（训练配置）→ 实盘口径；模型缺失/无 params 时返回 None。
+
+    规则：port_select_slots 非空 ⇒ 资金池（N=首个名额），否则单票资金；
+    费用取 params 的 fee_buy_bps/fee_sell_bps（缺省 0）；sizing_mode 原样带出。
+    """
+    short = str(series).partition(":")[0]
+    try:
+        from RegimeFramework.regime_models.regime_denoise_notrade_multitask_conformer_macd.predict_ppo_general import (  # noqa: E501
+            resolve_ppo_spec)
+        model_dir = Path(resolve_ppo_spec(f"{short}:best")["model_dir"])
+        params = json.loads((model_dir / "params.json").read_text(encoding="utf-8"))
+    except Exception:
+        return None
+    # 与 runner.py 同一解析：逗号分隔名额列表，首个 N 生效；格式非法直接抛，不静默降级。
+    slots = [int(x) for x in str(params.get("port_select_slots") or "").split(",") if x.strip()]
+    if slots:
+        return {"mode": "portfolio", "n_slots": slots[0],
+                "fee_buy_bps": float(params.get("fee_buy_bps") or 0.0),
+                "fee_sell_bps": float(params.get("fee_sell_bps") or 0.0),
+                "sizing_mode": str(params.get("sizing_mode") or "cash_over_rem")}
+    return {"mode": "perstock",
+            "fee_buy_bps": float(params.get("fee_buy_bps") or 0.0),
+            "fee_sell_bps": float(params.get("fee_sell_bps") or 0.0)}
 
 
 class LiveConfigStore:
@@ -85,6 +109,20 @@ class LiveConfigStore:
     def set_visible_series(self, series: List[str]):
         self.data["visible_series"] = [str(s) for s in series]
 
+    # ---- 最近选择的模型/版本 ----
+    def last_model(self) -> Optional[tuple]:
+        """最近一次选择的 (系列, 版本)；无记录返回 None。"""
+        raw = self.data.get("last_model")
+        if isinstance(raw, str) and ":" in raw:
+            s, _, v = raw.partition(":")
+            if s and v:
+                return (s, v)
+        return None
+
+    def set_last_model(self, series: str, version: str):
+        """记住实盘页当前选择。不落盘，调用方 save()。"""
+        self.data["last_model"] = f"{series}:{version}"
+
     # ---- 实盘口径 ----
     def profile(self, series: str) -> dict:
         short = str(series).partition(":")[0]
@@ -103,6 +141,10 @@ class LiveConfigStore:
         for k in _PROFILE_KEYS:
             if k in profile:
                 cur[k] = profile[k]
+        if cur.get("mode") != "portfolio":
+            # 名额/资金分配只属于资金池口径，切回单票资金时清除旧值。
+            cur.pop("n_slots", None)
+            cur.pop("sizing_mode", None)
         profiles = self.data.setdefault("profiles", {})
         if cur == default_profile(short):
             profiles.pop(short, None)

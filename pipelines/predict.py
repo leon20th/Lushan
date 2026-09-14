@@ -250,16 +250,18 @@ class MachineAssistant:
 			)
 
 	def rollout_range(self, start_date: str, end_date: str, carries: Optional[dict] = None,
-					  model_key: Optional[str] = None, cancel_event=None, on_day=None) -> dict:
+					  model_key: Optional[str] = None, cancel_event=None, on_day=None,
+					  fee_buy_bps: float = 0.0, fee_sell_bps: float = 0.0) -> dict:
 		"""实盘增量 rollout：一次回放 [start_date, end_date]（trainer eval 内核）。
 
 		数据/决策均在后端 predict_ppo.LoaderPPO.rollout 内完成（复用 _eval_days）；
-		返回 {code: {ops, final, summary}}。"""
+		返回 {code: {ops, final, summary}}。fee_* 为单票资金口径的双边费用（bps，缺省 0）。"""
 		predictor = self.get_predictor(model_key or self._model_key, self.inference_config.device)
 		if not hasattr(predictor, "rollout"):
 			raise RuntimeError("当前后端不支持 rollout（需 loader 线 predict_ppo.LoaderPPO）")
 		return predictor.rollout(start_date, end_date, carries=carries,
-								 cancel_event=cancel_event, on_day=on_day)
+								 cancel_event=cancel_event, on_day=on_day,
+								 fee_buy_bps=fee_buy_bps, fee_sell_bps=fee_sell_bps)
 
 	def rollout_portfolio(self, start_date: str, end_date: str, n_slots: int = 8,
 					  fee_buy_bps: float = 2.5, fee_sell_bps: float = 12.5,
@@ -317,7 +319,8 @@ def compute_last_trade_return(ops: list, history: list, final_position: int, fin
 
 def run_live_prediction(machine, store, data, model_key: str, start_date: str, end_date: str,
 					cancel_event: Optional[threading.Event] = None,
-					progress_queue: Optional[queue.Queue] = None) -> tuple:
+					progress_queue: Optional[queue.Queue] = None,
+					fee_buy_bps: float = 0.0, fee_sell_bps: float = 0.0) -> tuple:
 	"""Run PPO prediction for the date range [start_date, end_date].
 
 	carry_state is derived from history at the trading day *before*
@@ -396,7 +399,8 @@ def run_live_prediction(machine, store, data, model_key: str, start_date: str, e
 
 	results = machine.rollout_range(
 		start_date=start_date, end_date=end_date, carries=carries,
-		model_key=model_key, cancel_event=cancel_event, on_day=_on_day)
+		model_key=model_key, cancel_event=cancel_event, on_day=_on_day,
+		fee_buy_bps=fee_buy_bps, fee_sell_bps=fee_sell_bps)
 	if not results:
 		raise RuntimeError(
 			f"截止 {end_date} 无可用股票数据（数据最新日期可能早于该日），请先更新行情数据")

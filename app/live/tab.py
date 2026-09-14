@@ -138,6 +138,14 @@ class LiveTab(LiveSidebarMixin, LiveTableMixin, LiveFiltersMixin, LiveTableMenuM
 			corner_radius=8, cursor="hand2", command=self._on_update_clicked)
 		self.btn_update.pack(side=RIGHT, padx=(0, 0))
 
+		self.btn_clear_records = ctk.CTkButton(
+			toolbar, text="清空实盘记录",
+			fg_color=CTkColors.CARD_ALT_BG, text_color=CTkColors.TEXT,
+			hover_color=CTkColors.BTN_DANGER_BG,
+			font=(FONT_FAMILY, 11, "bold"), height=32,
+			corner_radius=8, cursor="hand2", command=self._on_clear_records_clicked)
+		self.btn_clear_records.pack(side=RIGHT, padx=(0, 8))
+
 		self.btn_market = ctk.CTkButton(
 			toolbar, text="更新行情数据",
 			fg_color=CTkColors.CARD_ALT_BG, text_color=CTkColors.TEXT,
@@ -186,17 +194,29 @@ class LiveTab(LiveSidebarMixin, LiveTableMixin, LiveFiltersMixin, LiveTableMenuM
 		self._refresh_stats_strip()
 
 	def _refresh_model_list(self):
-		"""刷新系列/版本下拉框（系列=配置可见列表∩注册表；版本=目录内 best/latest/epN）。"""
+		"""刷新系列/版本下拉框（系列=配置可见列表∩注册表；版本=目录内 best/latest/epN）。
+
+		默认优先恢复最近一次选择的系列:版本（刷新/切换/重开均生效），
+		其次机器账号绑定版本，最后可见列表首项 + best。
+		"""
 		registered = sorted({key.partition(":")[0] for key in available_machine_model_keys()})
 		visible = [s for s in self.live_config.visible_series() if s in registered]
 		if not visible:
 			visible = registered[:1] or ["(无)"]
 		self.series_combo.configure(values=visible)
+		last = self.live_config.last_model()
 		current = self.series_var.get()
-		if current not in visible:
-			default_series, _, _ = (self.app.machine.model_key or "").partition(":")
-			current = default_series if default_series in visible else visible[0]
-			self.series_var.set(current)
+		if last and last[0] in visible:
+			target = last[0]                      # 最近选择优先
+		elif current in visible:
+			target = current
+		else:
+			default_series = (self.app.machine.model_key or "").partition(":")[0]
+			target = default_series if default_series in visible else visible[0]
+		if target != current:
+			self.series_var.set(target)
+			if not (last and target == last[0]):
+				self.version_var.set("")          # 系列变更→版本重解析；最近选择时保留其版本
 		self._refresh_version_list()
 
 	def _refresh_version_list(self):
@@ -207,12 +227,22 @@ class LiveTab(LiveSidebarMixin, LiveTableMixin, LiveFiltersMixin, LiveTableMenuM
 			versions = ["best"]
 		self.version_combo.configure(values=versions)
 		if self.version_var.get() not in versions:
+			last = self.live_config.last_model()
 			machine_series, _, machine_ckpt = (self.app.machine.model_key or "").partition(":")
-			if machine_series == series and machine_ckpt in versions:
+			if last and last[0] == series and last[1] in versions:
+				self.version_var.set(last[1])
+			elif machine_series == series and machine_ckpt in versions:
 				self.version_var.set(machine_ckpt)
 			else:
 				self.version_var.set("best" if "best" in versions else versions[0])
 		self._current_model_key = self._selected_model_key()
+
+	def _persist_model_selection(self):
+		"""记住当前系列:版本（落盘）；下次刷新/重开默认恢复。"""
+		series, version = self.series_var.get(), self.version_var.get()
+		if series and version and series != "(无)":
+			self.live_config.set_last_model(series, version)
+			self.live_config.save()
 
 	def _selected_model_key(self) -> str:
 		series = self.series_var.get() or (self.app.machine.model_key or "").partition(":")[0]
@@ -229,11 +259,12 @@ class LiveTab(LiveSidebarMixin, LiveTableMixin, LiveFiltersMixin, LiveTableMenuM
 
 	def _on_model_changed(self):
 		self._current_model_key = self._selected_model_key()
+		self._persist_model_selection()
 		self._populate_treeview()
 		self._refresh_stats_strip()
 
 	def _refresh_stats_strip(self):
-		"""更新快照统计条：组合口径显示组合账本统计，无费口径显示逐票快照统计。"""
+		"""更新快照统计条：资金池口径显示组合账本统计，单票资金显示逐票快照统计。"""
 		key = self._current_model_key
 		if not key or not self.store.has_model(key):
 			self._stats_var.set("尚无实盘数据 — 点击右上角「更新实盘」用当前模型生成。")
@@ -250,7 +281,7 @@ class LiveTab(LiveSidebarMixin, LiveTableMixin, LiveFiltersMixin, LiveTableMenuM
 				return float(v) if isinstance(v, (int, float)) else d
 
 			self._stats_var.set(
-				f"组合口径 N={meta.get('n_slots', '-')} · 净值 {_f(p.get('port_final_nav'), 1.0):.4f} "
+				f"资金池 N={meta.get('n_slots', '-')} · 净值 {_f(p.get('port_final_nav'), 1.0):.4f} "
 				f"({_f(p.get('port_total_return')) * 100:+.2f}%) · 超额 {_f(p.get('port_excess_ret')) * 100:+.2f}% · "
 				f"回撤 {_f(p.get('port_max_dd')) * 100:.1f}% · 现金 {_f(p.get('port_cash_frac')) * 100:.0f}% · "
 				f"买 {_f(p.get('port_buys')):.0f} / 卖 {_f(p.get('port_sells')):.0f} · "
@@ -270,7 +301,9 @@ class LiveTab(LiveSidebarMixin, LiveTableMixin, LiveFiltersMixin, LiveTableMenuM
 			open_live_config_dialog)
 		all_series = sorted({key.partition(":")[0] for key in available_machine_model_keys()})
 		open_live_config_dialog(self.app.root, self.live_config, all_series,
-								on_saved=self._on_live_config_saved)
+								on_saved=self._on_live_config_saved,
+								store=self.store,
+								current_series=self.series_var.get())
 
 	def _on_live_config_saved(self):
 		self._refresh_model_list()
