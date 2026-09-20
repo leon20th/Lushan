@@ -3,7 +3,7 @@
 """Read-only access to 涨跌停原因索引 (AshareData updown_limit.parquet)。
 
 数据源: AshareData/dataset/built_data/updown_limit.parquet —
-由 get_updown_limit_feature() 从 scrap_data/{zhangtingban,dietingban}/*.xlsx 增量构建
+由 build_updown_limit_feature() 从 scrap_data/{zhangtingban,dietingban}/*.xlsx 增量构建
 (run.sh → build_all_feature.py 的一环)，列含 date/code/is_limit_up/reason。
 按 mtime 缓存，parquet 重建后自动重载。
 """
