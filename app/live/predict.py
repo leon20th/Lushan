@@ -68,8 +68,6 @@ class LivePredictMixin:
 		trade_dates = self.data.get_trade_date_list()
 		old_date = self.store.dataset_latest_date(model_key)
 		has_history = bool(old_date and self.store.has_model(model_key))
-		if is_portfolio:
-			has_history = False   # 组合口径按整段重放（替换桶），不做增量接续
 
 		# Compute default start/end dates.
 		if has_history:
@@ -94,7 +92,7 @@ class LivePredictMixin:
 		if is_portfolio:
 			msg += (f"\n口径: 资金池 N={profile.get('n_slots', 8)} · "
 					f"费 {profile.get('fee_buy_bps', 0)}/{profile.get('fee_sell_bps', 0)}bps"
-					f"（共享资金池 + 名额，按区间整段重放）")
+					f"（共享资金池 + 名额，承接上轮账本增量）")
 		else:
 			msg += (f"\n口径: 单票资金 · "
 					f"费 {profile.get('fee_buy_bps', 0)}/{profile.get('fee_sell_bps', 0)}bps"

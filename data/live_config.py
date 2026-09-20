@@ -6,7 +6,8 @@
   其余注册模型默认隐藏，需在「详细配置」面板里手动勾选后才出现。
 - last_model：实盘页**最近一次选择的系列:版本**（刷新/切换/重开后默认恢复）。
 - BUILTIN_PROFILES：每个系列的**内置实盘口径**（默认不展示、不可见）：
-    仅 g13dual10f = 单票资金 + 双边费用（与训练口径一致）；
+    g13dual10f = 单票资金 + 双边费用（与训练口径一致）；
+    g14dualh60_plp2（PL v2）= 资金池 N8 + 双边费用（镜像训练口径）；
     其余系列走 DEFAULT_PROFILE（无费 perstock 信号视图）。
 - 用户在「详细配置」里的改动持久化到 .user_data/live_config.json（覆盖内置默认）。
 
@@ -27,13 +28,19 @@ LIVE_CONFIG_FILE = (
 )
 
 # 默认可见系列（其余隐藏；详细配置面板可修改）
-DEFAULT_VISIBLE_SERIES: List[str] = ["g13dual10f"]
+DEFAULT_VISIBLE_SERIES: List[str] = ["g13dual10f", "g14dualh60_plp2"]
 
 # 内置实盘口径（用户不可见；详细配置里可覆盖）
 # g13（v18b 带摩擦，训练无名额）= 单票资金双边费（与 params.json 训练口径一致）。
+# g14dualh60_plp2（PL v2：名额采样 pl_select + 摩擦训练）= 资金池 N8 双边费（镜像 params.json）。
 BUILTIN_PROFILES: Dict[str, dict] = {
     "g13dual10f": {
         "mode": "perstock", "fee_buy_bps": 2.5, "fee_sell_bps": 12.5,
+    },
+    "g14dualh60_plp2": {
+        "mode": "portfolio", "n_slots": 8,
+        "fee_buy_bps": 2.5, "fee_sell_bps": 12.5,
+        "sizing_mode": "cash_over_rem",
     },
 }
 
@@ -44,7 +51,7 @@ _PROFILE_KEYS = ("mode", "n_slots", "fee_buy_bps", "fee_sell_bps", "sizing_mode"
 
 
 def default_profile(series: str) -> dict:
-    """内置默认口径（g13dual10f=单票资金双边费；其他系列=无费 perstock）。"""
+    """内置默认口径（g13dual10f=单票资金双边费；g14dualh60_plp2=资金池 N8 双边费；其他=无费 perstock）。"""
     base = dict(DEFAULT_PROFILE)
     base.update(BUILTIN_PROFILES.get(str(series).partition(":")[0], {}))
     return base
