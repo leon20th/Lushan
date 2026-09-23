@@ -13,12 +13,15 @@ ACTION_DISPLAY = {
 	"sell":    ("卖出", "accent"),
 	"hold":    ("持股", "warn"),
 	"observe": ("观望", "muted"),
+	"st_exit": ("ST强平", "accent"),
 }
 
 FILTER_COLUMN_TYPES = {
 	"code": "text",
 	"name": "text",
-	"conception": "text",
+	"day_status": "text",
+	"kpl_theme": "text",
+	"gain5": "number",
 	"position": "text",
 	"terminal_return": "number",
 	"last_trade_return": "number",

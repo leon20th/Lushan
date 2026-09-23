@@ -553,21 +553,26 @@ def _portfolio_ledger_to_records(ledger: dict, data,
 		date_int = dates.get(di, 0)
 		date_str = int_to_datestr(date_int) if date_int else ""
 		day_actions = {}
+		# marks 先行（含逃生门 ST 强平时点的重估）：卖出结算净值先吃到末日腿；
+		# 买入 entry_nav 取 mark 前净值（= 决策日收盘口径）；常规买卖与旧顺序逐位等价。
+		pre_nav = {}
+		for j, r in marks_by_di.get(di, []):
+			s = _s(j)
+			pre_nav[int(j)] = s["nav"]
+			s["nav"] *= (1.0 + r)
+			if s["nav"] > s["peak"]:
+				s["peak"] = s["nav"]
 		for j, a, px in events_by_di.get(di, []):
 			s = _s(j)
 			if a == "buy":
-				s["held"], s["entry_nav"], s["entry_price"], s["entry_di"] = True, s["nav"], px, di
+				s["held"], s["entry_nav"], s["entry_price"], s["entry_di"] = (
+					True, pre_nav.get(int(j), s["nav"]), px, di)
 			else:
 				if s["held"] and s["entry_nav"]:
 					s["last_closed"] = s["nav"] / s["entry_nav"] - 1.0
 				s["held"], s["entry_nav"] = False, None
 			s["count"] += 1
 			day_actions[j] = a
-		for j, r in marks_by_di.get(di, []):
-			s = _s(j)
-			s["nav"] *= (1.0 + r)
-			if s["nav"] > s["peak"]:
-				s["peak"] = s["nav"]
 		for j in set(day_actions) | {j for j, _ in marks_by_di.get(di, [])}:
 			s = _s(j)
 			if j in day_actions:
@@ -603,6 +608,16 @@ def _portfolio_ledger_to_records(ledger: dict, data,
 			act_id, probs, probs_raw = int(entry[0]), list(entry[1]), []
 		else:
 			act_id, probs, probs_raw = None, [], []
+		sig_di = int(entry[3]) if (entry and len(entry) >= 4) else None
+		sig_date = dates.get(sig_di, 0) if sig_di is not None else 0
+		last_hist = s["history"][-1] if s["history"] else None
+		if last_hist is not None and (
+				act_id is None or (sig_di is not None and int(last_hist.get("date_int") or 0) > sig_date)):
+			last_action_name = str(last_hist["action"])   # 更晚的实际操作（如 ST 强平）优先
+		elif act_id is not None:
+			last_action_name = ACTION_NAMES.get(act_id, "observe")
+		else:
+			last_action_name = "observe"
 		probs_dict = {}
 		for src in (probs_raw, probs):     # 展示原始 softmax；缺 raw（旧账本）回退掩码后
 			if src:
@@ -620,8 +635,7 @@ def _portfolio_ledger_to_records(ledger: dict, data,
 			"nav": nav,
 			"trade_count": int(s["count"]),
 			"last_trade_return": last_ret,
-			"last_action": (ACTION_NAMES.get(act_id, "observe") if act_id is not None
-							else (s["history"][-1]["action"] if s["history"] else "observe")),
+			"last_action": last_action_name,
 			"last_action_probs": probs_dict,
 			"last_step_return": 0.0,
 			"carry_state": {

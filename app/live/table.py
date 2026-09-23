@@ -2,6 +2,7 @@
 # -*- coding: utf-8 -*-
 """实盘表格 mixin: canvas table — virtual scrolling, filters, paging, selection."""
 
+import re
 import tkinter as tk
 from tkinter import BOTH, LEFT, RIGHT, X, Y, StringVar
 import customtkinter as ctk
@@ -12,6 +13,9 @@ from Lushan.app.live.common import (
 	ACTION_DISPLAY, _ADD_ROW_SENTINEL, _normalize_code)
 
 logger = get_logger("Lushan.live.table")
+
+# 题材/细分中的括号注释（如 智能电网(电气设备) / 医药（基因疗法））展示时剔除，控制列宽。
+_PAREN_RE = re.compile(r"[（(][^（()）]*[）)]")
 
 
 class LiveTableMixin:
@@ -29,6 +33,22 @@ class LiveTableMixin:
 				family=family, size=size, weight=weight)
 		f = LiveTableMixin._font_cache[cache_key]
 		return f.measure(str(text or ""))
+
+	@staticmethod
+	def _format_kpl_theme(hit: dict, status_date: str) -> str:
+		"""开盘啦归类显示文本: 题材·细分（括号注释剔除）。
+
+		板数仅当涨停就发生在当天时追加——历史涨停的连板文本不代表当前状态。"""
+		if not hit:
+			return ""
+		parts = [_PAREN_RE.sub("", hit.get("zs_name") or "").strip()]
+		seg = _PAREN_RE.sub("", hit.get("segment") or "").strip()
+		if seg and seg != parts[0]:
+			parts.append(seg)
+		if (str(hit.get("date") or "") == status_date
+				and int(hit.get("boards") or 0) >= 2 and hit.get("board_txt")):
+			parts.append(hit["board_txt"])
+		return "·".join(p for p in parts if p)
 
 	def _compute_adaptive_widths(self) -> list[int]:
 		"""Compute fixed column widths based on header text length only."""
@@ -58,7 +78,8 @@ class LiveTableMixin:
 		self._table_container = container
 
 		self._col_defs = [
-			("code", "代码", 100), ("name", "名称", 130), ("conception", "概念", 160),
+			("code", "代码", 100), ("name", "名称", 130), ("day_status", "当天状态", 90),
+			("kpl_theme", "KPL题材", 180), ("gain5", "5日涨幅", 90),
 			("position", "持仓", 80),
 			("terminal_return", "总收益率", 130), ("last_trade_return", "末笔收益率", 130),
 			("last_action", "最后操作", 100),
@@ -79,11 +100,18 @@ class LiveTableMixin:
 		# Fixed column widths based on header text (computed once).
 		self._col_widths = self._compute_adaptive_widths()
 
-		# Header frame.
+		# Header frame（右侧留出与数据区滚动条等宽的占位，保证横滑时表头与列对齐）。
+		header_row = ctk.CTkFrame(container, fg_color=CTkColors.TOPBAR_BG,
+								  height=self._header_height)
+		header_row.pack(fill=X)
+		header_row.pack_propagate(False)
 		self._header_canvas = ThemedCanvas(
-			container, theme_key="TOPBAR_BG",
+			header_row, theme_key="TOPBAR_BG",
 			height=self._header_height)
-		self._header_canvas.pack(fill=X)
+		self._header_canvas.pack(side=LEFT, fill=X, expand=True)
+		self._header_pad = ctk.CTkFrame(
+			header_row, fg_color=CTkColors.TOPBAR_BG, width=0)
+		self._header_pad.pack(side=RIGHT, fill=Y)
 		self._header_canvas.bind("<Configure>", lambda e: self._draw_header())
 
 		# Data canvas with scrollbar.
@@ -96,6 +124,9 @@ class LiveTableMixin:
 		self._data_canvas.configure(yscrollcommand=self._scrollbar.set)
 		self._data_canvas.pack(side=LEFT, fill=BOTH, expand=True)
 		self._scrollbar.pack(side=RIGHT, fill=Y)
+		# 表头占位条宽度 = 滚动条宽度（横滑对齐）。
+		self._scrollbar.bind("<Configure>",
+							 lambda e: self._header_pad.configure(width=e.width))
 
 		self._data_canvas.bind("<Configure>", lambda e: self._draw_rows())
 		self._data_canvas.bind("<MouseWheel>", self._on_table_scroll)
@@ -331,6 +362,24 @@ class LiveTableMixin:
 				elif col_id == "nav":
 					v = row.get("_nav", 1.0)
 					fg = c(CTkColors.DANGER) if v > 1.0 else (c(CTkColors.SUCCESS) if v < 1.0 else c(CTkColors.MUTED))
+				elif col_id == "day_status":
+					status = row.get("day_status")
+					if status == "涨停":
+						fg = c(CTkColors.DANGER)
+					elif status == "跌停":
+						fg = c(CTkColors.SUCCESS)
+					elif status == "停牌":
+						fg = c(CTkColors.MUTED)
+					elif is_selected:
+						fg = c(CTkColors.BTN_PRIMARY_TEXT)
+					else:
+						fg = c(CTkColors.TEXT)
+				elif col_id == "gain5":
+					v = row.get("_gain5")
+					if v is not None:
+						fg = c(CTkColors.DANGER) if v > 0 else (c(CTkColors.SUCCESS) if v < 0 else c(CTkColors.MUTED))
+					else:
+						fg = c(CTkColors.MUTED)
 				elif is_selected:
 					fg = c(CTkColors.BTN_PRIMARY_TEXT)
 				else:
@@ -402,6 +451,15 @@ class LiveTableMixin:
 		self._data_canvas.after_idle(self._draw_rows)
 
 	def _on_table_scroll(self, event):
+		# Shift+滚轮 = 横向滑动（表头与数据同步；上=左、下=右）。
+		if event.state & 0x0001:
+			if event.num == 4 or (hasattr(event, "delta") and event.delta > 0):
+				self._data_canvas.xview_scroll(-3, "units")
+			else:
+				self._data_canvas.xview_scroll(3, "units")
+			self._header_canvas.xview_moveto(
+				self._data_canvas.canvasx(0) / max(1, sum(self._col_widths)))
+			return
 		top, bottom = self._data_canvas.yview()
 		if event.num == 4 or (hasattr(event, "delta") and event.delta > 0):
 			if top <= 0.0:
@@ -485,8 +543,25 @@ class LiveTableMixin:
 		stocks = self.store.stock_records(self._current_model_key)
 		latest_date = self.store.dataset_latest_date(self._current_model_key)
 
-		# Load 涨跌停索引 (cached by DataManager — only loaded once per session).
-		uplimit_index = self.data.get_uplimit_index()
+		# 开盘啦最近涨停归类（惰性索引；parquet 变更自动重载）。
+		kpl_hits = self.data.get_kpl_latest_hits()
+
+		# 当天状态数据日：与本模型记录对应的数据日期一致（当天状态 / KPL板数 /
+		# 5日涨幅均截至该日）；无模型日期时才回退数据集 meta 最新日期。
+		status_date = str(latest_date or "").replace("-", "")
+		status_date = status_date or str(
+			self.data.get_dataset_meta().get("latest_date", ""))[:10].replace("-", "")
+		limit_store = self.data.get_limit_reason_store()
+		up_codes = limit_store.codes_by_date("up", status_date) if status_date else set()
+		down_codes = limit_store.codes_by_date("down", status_date) if status_date else set()
+		suspended_codes = {c for c, since in self.data.get_suspended_stocks().items()
+						   if since.replace("-", "") <= status_date} if status_date else set()
+
+		# 末笔收益率口径：当天持股 / 当天刚卖 = 上一次买入价 → 当天收盘（价格口径，
+		# 不依赖被仿真日冻结的账户净值）；其余（早先已平仓）无当前末笔 → "--"。
+		model_date = str(latest_date or "").replace("-", "") or status_date
+		model_date_iso = (f"{model_date[:4]}-{model_date[4:6]}-{model_date[6:]}"
+						  if len(model_date) == 8 else "")
 
 		# Apply stock filter.
 		if self._stock_filter_code:
@@ -498,16 +573,38 @@ class LiveTableMixin:
 		for code, rec in stocks.items():
 			pos = int(rec.get("position", 0))
 			terminal_ret = float(rec.get("terminal_return", 0.0))
-			last_trade_ret = rec.get("last_trade_return")
+			hist = rec.get("history") or []
+			just_sold = bool(hist) and hist[-1].get("action") == "sell" \
+				and str(hist[-1].get("date")) == model_date_iso
+			if pos > 0 or just_sold:
+				entry_price = float((rec.get("carry_state") or {}).get("entry_price") or 0.0)
+				close_now = (self.data.get_close_on(code, model_date)
+							 if (entry_price > 0 and model_date) else None)
+				last_trade_ret = (close_now / entry_price - 1.0) if close_now \
+					else rec.get("last_trade_return")
+			else:
+				last_trade_ret = None
 			last_action = rec.get("last_action", "observe")
 			probs = rec.get("last_action_probs", {})
 			trade_count = int(rec.get("trade_count", 0))
 			nav = float(rec.get("nav", 1.0))
 
-			# Conception: strip sh./sz. prefix to match zhangting index keys.
+			# KPL题材: 取最近一次开盘啦涨停归类（多题材逗号串取首个）；
+			# 板数仅当该次涨停就是当天时显示。
 			pure_code = code.split(".", 1)[-1] if "." in code else code
-			zt_info = uplimit_index.get(pure_code, {}) if uplimit_index else {}
-			conception = zt_info.get("last_uplimit_conception", "")
+			kpl_theme = self._format_kpl_theme(kpl_hits.get(pure_code), status_date)
+			# 5日涨幅：截至当天状态数据日（close[t]/close[t-5]−1）。
+			gain5 = self.data.get_gain_over(code, status_date) if status_date else None
+
+			# 当天状态: 涨停/跌停优先，其次停牌，其余正常。
+			if pure_code in up_codes:
+				day_status = "涨停"
+			elif pure_code in down_codes:
+				day_status = "跌停"
+			elif pure_code in suspended_codes:
+				day_status = "停牌"
+			else:
+				day_status = "正常"
 
 			rows.append({
 				"_sort_key": terminal_ret,
@@ -519,9 +616,12 @@ class LiveTableMixin:
 				"_prob_hold": float(probs.get('hold', 0)),
 				"_prob_observe": float(probs.get('observe', 0)),
 				"_trade_count": trade_count,
+				"_gain5": gain5,
 				"code": code,
 				"name": rec.get("name", ""),
-				"conception": conception,
+				"day_status": day_status,
+				"kpl_theme": kpl_theme,
+				"gain5": f"{gain5 * 100:+.2f}%" if gain5 is not None else "--",
 				"position": "持仓" if pos > 0 else "空仓",
 				"terminal_return": f"{terminal_ret * 100:+.2f}%",
 				"last_trade_return": f"{last_trade_ret * 100:+.2f}%" if last_trade_ret is not None else "--",
@@ -544,6 +644,7 @@ class LiveTableMixin:
 				"prob_hold": "_prob_hold",
 				"prob_observe": "_prob_observe",
 				"trade_count": "_trade_count",
+				"gain5": "_gain5",
 			}
 			internal_key = key_map.get(self._sort_column, self._sort_column)
 			rev = self._sort_reverse
@@ -580,7 +681,7 @@ class LiveTableMixin:
 		if restore_page and self._saved_table_state:
 			saved_yview = self._saved_table_state.get("yview")
 			if saved_yview is not None:
-				self._data_canvas.after_idle(lambda: self._data_canvas.yview_moveto(saved_yview[0]))
+				self._restore_scroll_offset(saved_yview)
 			self._saved_table_state = None
 		self._draw_header()
 		self._refresh_sidebar_categories()
@@ -599,6 +700,16 @@ class LiveTableMixin:
 			"selected_rows": list(self._selected_rows),
 			"yview": yview,
 		}
+
+	def _restore_scroll_offset(self, yview):
+		"""闲置时恢复滚动位置，并在移动后补画可见行。
+
+		虚拟滚动只画当前偏移附近的行；仅 yview_moveto 而不重绘会留白
+		（详情返回后表现为“空白，滚动一下才显示”）。"""
+		def _restore():
+			self._data_canvas.yview_moveto(yview[0])
+			self._draw_rows()
+		self._data_canvas.after_idle(_restore)
 
 	@staticmethod
 	def _none_last(value, reverse: bool = False):
@@ -625,6 +736,7 @@ class LiveTableMixin:
 				"last_trade_return": "_last_trade_ret",
 				"nav": "_nav",
 				"trade_count": "_trade_count",
+				"gain5": "_gain5",
 			}
 			internal_key = key_map.get(col, col)
 			rev = self._sort_reverse

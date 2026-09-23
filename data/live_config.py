@@ -8,6 +8,7 @@
 - BUILTIN_PROFILES：每个系列的**内置实盘口径**（默认不展示、不可见）：
     g13dual10f = 单票资金 + 双边费用（与训练口径一致）；
     g14dualh60_plp2（PL v2）= 资金池 N8 + 双边费用（镜像训练口径）；
+    g13dual10f_armA_all = 资金池 N8 + 双边费用（与十档评估口径一致）；
     其余系列走 DEFAULT_PROFILE（无费 perstock 信号视图）。
 - 用户在「详细配置」里的改动持久化到 .user_data/live_config.json（覆盖内置默认）。
 
@@ -28,7 +29,7 @@ LIVE_CONFIG_FILE = (
 )
 
 # 默认可见系列（其余隐藏；详细配置面板可修改）
-DEFAULT_VISIBLE_SERIES: List[str] = ["g13dual10f", "g14dualh60_plp2"]
+DEFAULT_VISIBLE_SERIES: List[str] = ["g13dual10f", "g14dualh60_plp2", "g13dual10f_armA_all"]
 
 # 内置实盘口径（用户不可见；详细配置里可覆盖）
 # g13（v18b 带摩擦，训练无名额）= 单票资金双边费（与 params.json 训练口径一致）。
@@ -38,6 +39,12 @@ BUILTIN_PROFILES: Dict[str, dict] = {
         "mode": "perstock", "fee_buy_bps": 2.5, "fee_sell_bps": 12.5,
     },
     "g14dualh60_plp2": {
+        "mode": "portfolio", "n_slots": 8,
+        "fee_buy_bps": 2.5, "fee_sell_bps": 12.5,
+        "sizing_mode": "cash_over_rem",
+    },
+    # g13dual10f_armA_all（armA 编码器 + 全参微调）= 资金池 N8 双边费（与十档评估口径一致）。
+    "g13dual10f_armA_all": {
         "mode": "portfolio", "n_slots": 8,
         "fee_buy_bps": 2.5, "fee_sell_bps": 12.5,
         "sizing_mode": "cash_over_rem",

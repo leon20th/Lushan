@@ -6,7 +6,6 @@ import queue
 import sys
 import threading
 
-from Lushan.ui.theme import CTkColors
 from Lushan.ui.dialogs import (
 	show_alert, ask_date_range, ask_yes_no)
 from AshareData.utils.log_util import get_logger
@@ -142,7 +141,6 @@ class LivePredictMixin:
 				return
 
 		# ── Step 1: pre-load the model ON THE MAIN THREAD ──────────────
-		self._set_prediction_button_running("加载模型…")
 		self._term_text.delete("1.0", "end")
 		if not self._term_visible:
 			self._toggle_terminal()
@@ -156,7 +154,7 @@ class LivePredictMixin:
 			dev = self.app.machine.inference_config.device
 			self.app.machine.get_predictor(model_key, device=dev)
 		except Exception as exc:
-			self._set_prediction_button_idle()
+			self._reset_prediction_state()
 			self._term_write(f"[ERROR] 模型加载失败: {exc}", "fail")
 			self._term_title_var.set("终端输出 — 失败")
 			self.status_var.set(f"模型加载失败: {exc}")
@@ -173,7 +171,6 @@ class LivePredictMixin:
 		self._prediction_queue = queue.Queue()
 		cancel_event = self._prediction_cancel
 		progress_queue = self._prediction_queue
-		self._set_prediction_button_running("终止")
 
 		def _worker():
 			try:
@@ -234,43 +231,10 @@ class LivePredictMixin:
 		self._populate_treeview()
 		self._refresh_stats_strip()
 
-	def _set_prediction_button_running(self, text: str):
-		"""Turn the update button into a running/cancel indicator."""
-		try:
-			if not self.btn_update.winfo_exists():
-				return
-			if text == "终止":
-				self.btn_update.configure(
-					text=text,
-					fg_color=CTkColors.BTN_DANGER_BG,
-					hover_color=CTkColors.BTN_DANGER_HOVER,
-					text_color=CTkColors.BTN_DANGER_TEXT,
-					state="normal")
-			else:
-				# 原样快照只在进入运行态时保存一次；"终止" 是过渡态，不得覆写快照。
-				self._prediction_saved_btn_text = self.btn_update.cget("text")
-				self._prediction_saved_btn_fg = self.btn_update.cget("fg_color")
-				self._prediction_saved_btn_hover = self.btn_update.cget("hover_color")
-				self._prediction_saved_btn_text_color = self.btn_update.cget("text_color")
-				self.btn_update.configure(text=text, state="disabled")
-		except Exception:
-			pass
-
-	def _set_prediction_button_idle(self):
-		"""Restore the button to its idle state."""
+	def _reset_prediction_state(self):
+		"""Reset prediction running state (终态: done / cancelled / error)。"""
 		self._prediction_running = False
 		self._prediction_cancel = None
-		try:
-			if not self.btn_update.winfo_exists():
-				return
-			self.btn_update.configure(
-				text=self._prediction_saved_btn_text,
-				fg_color=self._prediction_saved_btn_fg,
-				hover_color=self._prediction_saved_btn_hover,
-				text_color=self._prediction_saved_btn_text_color,
-				state="normal")
-		except Exception:
-			pass
 
 	def _drain_prediction_progress(self):
 		"""Periodic main-thread callback: drain the progress queue and update UI."""
@@ -284,18 +248,18 @@ class LivePredictMixin:
 					self.status_var.set(str(data))
 				elif kind == "done":
 					mk, dt, records, sl, extra = data
-					self._set_prediction_button_idle()
+					self._reset_prediction_state()
 					self._on_update_done(mk, dt, records, sl, extra_meta=extra)
 					return  # stop draining
 				elif kind == "cancelled":
-					self._set_prediction_button_idle()
+					self._reset_prediction_state()
 					self._term_write("[已终止] 本次更新已取消，结果未保存。", "header")
 					self._term_title_var.set("终端输出 — 已终止")
 					self.status_var.set("已终止（未保存）")
 					return  # stop draining
 				elif kind == "error":
 					err_msg = str(data)
-					self._set_prediction_button_idle()
+					self._reset_prediction_state()
 					self._term_write(f"[ERROR] {err_msg}", "fail")
 					self._term_title_var.set("终端输出 — 失败")
 					self.status_var.set(f"更新失败: {err_msg}")

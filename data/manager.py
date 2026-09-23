@@ -11,10 +11,12 @@
 外部数据源（无 build 能力的）build 方法置空。
 """
 
+import os
 from typing import List, Optional
 
 from Lushan.data.live_config import LiveConfigStore
 from Lushan.data.live_store import LiveTradingStore
+from Lushan.data.index.kpl_hit_store import KplHitStore
 from Lushan.data.index.limit_reason_store import LimitReasonStore
 from Lushan.data.watchlist_store import WatchlistStore
 from AshareData.utils.log_util import get_logger
@@ -56,6 +58,16 @@ class DataManager:
         # ---- 涨跌停索引（原因 + 名单，parquet 数据源） ----
         self._limit_reason_store: Optional[LimitReasonStore] = None
 
+        # ---- 开盘啦涨停事件索引（kpl_events.parquet） ----
+        self._kpl_hit_store: Optional[KplHitStore] = None
+
+        # ---- 当前停牌名单（notrade_yet.csv；按 mtime 缓存） ----
+        self._notrade_stocks: dict = {}
+        self._notrade_mtime = None
+
+        # ---- 日线收盘价尾部读取缓存（get_close_on；按文件 mtime 失效） ----
+        self._close_cache: dict = {}
+
         # ---- 自选股分类 ----
         self._watchlist_store: Optional[WatchlistStore] = None
 
@@ -68,6 +80,8 @@ class DataManager:
     def load_all(self):
         """Eager-load all lazy data.  Call during splash screen or init."""
         self.get_limit_reason_store()
+        self.get_kpl_latest_hits()
+        self.get_suspended_stocks()
         self.get_trade_dates()
         self.get_dataset_meta()
         self.get_watchlist_store()
@@ -186,6 +200,109 @@ class DataManager:
         return self.get_limit_reason_store().get_reason(code, trade_date, direction)
 
     # ==================================================================
+    # kpl — 开盘啦最近涨停归类（kpl_events.parquet，见 kpl_hit_store）
+    # ==================================================================
+    def get_kpl_hit_store(self) -> KplHitStore:
+        """获取开盘啦涨停事件索引存储（session 内惰性初始化一次）。
+
+        内部按 parquet mtime 自动重载，无需显式 build/reload。"""
+        if self._kpl_hit_store is None:
+            self._kpl_hit_store = KplHitStore()
+        return self._kpl_hit_store
+
+    def get_kpl_latest_hits(self) -> dict:
+        """{6位代码: {date, zs_name, segment, board_txt, boards}} —
+        每只股票最近一次可分类涨停（剔除「其他」）。"""
+        return self.get_kpl_hit_store().latest_hits()
+
+    # ==================================================================
+    # suspended — 当前停牌名单（notrade_yet.csv，kline 更新流水线维护）
+    # ==================================================================
+    def get_suspended_stocks(self) -> dict:
+        """{6位代码: 停牌起始日 YYYY-MM-DD} — 当前处于连续停牌的股票（复牌后自动移除）。
+
+        数据源: kline_data/info/notrade_yet.csv（按 mtime 缓存）。"""
+        from AshareData.paths import INFO_DIR
+        path = f"{INFO_DIR}/notrade_yet.csv"
+        mtime = os.path.getmtime(path) if os.path.exists(path) else None
+        if mtime != self._notrade_mtime:
+            self._notrade_stocks = {}
+            if mtime is not None:
+                with open(path, encoding="utf-8-sig") as f:
+                    next(f, None)  # 表头 code,notrade_date
+                    for line in f:
+                        parts = line.strip().split(",")
+                        if len(parts) >= 2 and parts[1]:
+                            self._notrade_stocks[parts[0].split(".")[-1]] = parts[1]
+            self._notrade_mtime = mtime
+        return dict(self._notrade_stocks)
+
+    def reload_suspended_stocks(self):
+        """清除缓存（下次 get 重新读取）。"""
+        self._notrade_mtime = None
+
+    # ==================================================================
+    # kline close — 单股指定日期收盘价 / N 日涨幅（日线 CSV 尾部读取，按 mtime 缓存）
+    # ==================================================================
+    def get_close_on(self, code: str, date_key: str) -> Optional[float]:
+        """{code} 在 {date_key(YYYYMMDD)} 的收盘价；文件缺失/无法解析 → None。
+
+        读 daily_kline/{code}.csv 尾部窗口取目标日（缺失回退最新收盘）。"""
+        rows = self._close_rows(code)
+        for d, cl in rows:
+            if d == date_key:
+                return cl
+        return rows[-1][1] if rows else None
+
+    def get_gain_over(self, code: str, date_key: str, days: int = 5) -> Optional[float]:
+        """{code} 截至 {date_key} 的 N 个交易日涨幅：close[t] / close[t-N] − 1。
+
+        历史不足（尾部窗口内无第 N 行）或文件缺失 → None。"""
+        rows = self._close_rows(code)
+        if not rows:
+            return None
+        idx = next((i for i, (d, _) in enumerate(rows) if d == date_key), len(rows) - 1)
+        if idx < days:
+            return None
+        base = rows[idx - days][1]
+        return rows[idx][1] / base - 1.0 if base > 0 else None
+
+    def _close_rows(self, code: str) -> list:
+        """日线尾部 [(date, close), ...]（按文件 mtime 缓存；缺失 → []）。"""
+        from AshareData.paths import DAILY_KLINE_DIR
+        path = f"{DAILY_KLINE_DIR}/{code}.csv"
+        try:
+            mtime = os.path.getmtime(path)
+        except OSError:
+            return []
+        cached = self._close_cache.get(code)
+        if cached is None or cached[0] != mtime:
+            cached = (mtime, self._read_kline_tail(path))
+            self._close_cache[code] = cached
+        return cached[1]
+
+    @staticmethod
+    def _read_kline_tail(path: str, tail_bytes: int = 8192) -> list:
+        """日线 CSV 尾部 [(date, close), ...]（文件序 = 时间序，含最后若干行）。"""
+        with open(path, "rb") as f:
+            f.seek(0, os.SEEK_END)
+            size = f.tell()
+            f.seek(max(0, size - tail_bytes))
+            text = f.read().decode("utf-8", errors="ignore")
+        lines = text.splitlines()
+        if size > tail_bytes and lines:
+            lines = lines[1:]   # 首行可能被截断
+        rows = []
+        for line in lines:
+            parts = line.split(",")
+            if len(parts) > 5 and parts[5]:
+                try:
+                    rows.append((parts[0].strip(), float(parts[5])))
+                except ValueError:
+                    continue
+        return rows
+
+    # ==================================================================
     # watchlist — 自选股分类
     # ==================================================================
     def get_watchlist_store(self) -> WatchlistStore:
@@ -239,6 +356,8 @@ class DataManager:
         self._trade_dates = None
         self._dataset_meta = None
         self._limit_reason_store = None
+        self._kpl_hit_store = None
+        self._notrade_mtime = None
         self._watchlist_store = None
         self._live_config = LiveConfigStore()
         self._store = LiveTradingStore()

@@ -60,6 +60,7 @@ class LiveFiltersMixin:
 						"prob_hold": "_prob_hold",
 						"prob_observe": "_prob_observe",
 						"trade_count": "_trade_count",
+						"gain5": "_gain5",
 					}.get(col_id, col_id)
 					raw_value = row.get(raw_key)
 					if raw_value is None:
@@ -113,6 +114,7 @@ class LiveFiltersMixin:
 				"prob_hold": "_prob_hold",
 				"prob_observe": "_prob_observe",
 				"trade_count": "_trade_count",
+				"gain5": "_gain5",
 			}
 			internal_key = key_map.get(self._sort_column, self._sort_column)
 			rev = self._sort_reverse
@@ -228,6 +230,7 @@ class LiveFiltersMixin:
 			self._col_filter_states.pop(col_id, None)
 			self._sort_column = col_id
 			self._sort_reverse = sort_reverse.get()
+			dialog.destroy()
 			self._refresh_column_filter()
 
 		clear_btn = ctk.CTkButton(button_row, text="清除筛选", command=clear_filter, fg_color=CTkColors.CARD_ALT_BG, text_color=CTkColors.TEXT, font=(FONT_FAMILY, 12, "bold"))
@@ -264,6 +267,7 @@ class LiveFiltersMixin:
 			self.app.root, stock_records,
 			initial_code=self._stock_filter_code,
 			allow_all_market=True,
+			clear_applies=True,
 			title="筛选股票")
 		if result is None:
 			return  # User cancelled.

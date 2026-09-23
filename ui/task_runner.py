@@ -119,7 +119,7 @@ class TaskRunner:
     def __init__(
         self,
         *,
-        button: ctk.CTkButton,
+        button: Optional[ctk.CTkButton] = None,
         button_text: str,
         term_panel,          # duck-typed: needs _term_write, _term_text, _term_title_var, _toggle_terminal, _term_visible
         status_var: Optional[tk.StringVar] = None,
@@ -135,10 +135,10 @@ class TaskRunner:
         self._cancel_event = threading.Event()
         self._thread: Optional[threading.Thread] = None
 
-        # Save original button colours for restore.
-        self._orig_btn_fg = button.cget("fg_color")
-        self._orig_btn_hover = button.cget("hover_color")
-        self._orig_btn_text_color = button.cget("text_color")
+        # Save original button colours for restore (button 可选：菜单化 UI 可不传).
+        self._orig_btn_fg = button.cget("fg_color") if button is not None else None
+        self._orig_btn_hover = button.cget("hover_color") if button is not None else None
+        self._orig_btn_text_color = button.cget("text_color") if button is not None else None
 
     # ── public API ────────────────────────────────────────────────────
 
@@ -274,7 +274,7 @@ class TaskRunner:
         """Reset running state and restore button."""
         self._running = False
         try:
-            if self._button.winfo_exists():
+            if self._button is not None and self._button.winfo_exists():
                 self._button.configure(
                     text=self._button_text,
                     fg_color=self._orig_btn_fg,
@@ -288,7 +288,7 @@ class TaskRunner:
     def _set_button_running(self):
         """Turn button into a red terminate button."""
         try:
-            if self._button.winfo_exists():
+            if self._button is not None and self._button.winfo_exists():
                 self._button.configure(
                     text="终止",
                     fg_color=CTkColors.BTN_DANGER_BG,

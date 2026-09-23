@@ -317,8 +317,32 @@ class LiveSidebarMixin:
 			self._apply_category_and_redraw()
 		self._refresh_sidebar_categories()
 
+	def _on_clear_watchlist_codes(self, wl_id: str):
+		"""清空指定自选板块内的股票（板块本身保留）。"""
+		from Lushan.ui.dialogs import ask_yes_no
+		wl = self._watchlist.get(wl_id)
+		if not wl:
+			return
+		n_codes = len(wl.get("codes", []))
+		if not n_codes:
+			show_alert(self.app.root, "无需清空", f"「{wl['name']}」内没有股票。", level="info")
+			return
+		if not ask_yes_no(
+				self.app.root, "清空板块",
+				f"将清空「{wl['name']}」内的全部 {n_codes} 只股票。\n"
+				f"板块本身保留，操作不可恢复。",
+				ok_text="清空", cancel_text="取消"):
+			return
+		self._watchlist.set_codes(wl_id, [])
+		if self._active_category == wl_id:
+			self._apply_category_and_redraw()
+
 	def _on_sidebar_right_click(self, event, cat_id: str):
 		"""Right-click on a sidebar category button — show context menu."""
+		menu = self._build_cat_menu(cat_id)
+		menu.tk_popup(event.x_root, event.y_root)
+
+	def _build_cat_menu(self, cat_id: str) -> tk.Menu:
 		menu = tk.Menu(self._data_canvas, tearoff=0,
 					   bg=c(CTkColors.CARD_BG), fg=c(CTkColors.TEXT),
 					   activebackground=c(CTkColors.ACCENT),
@@ -334,7 +358,12 @@ class LiveSidebarMixin:
 		menu.add_command(
 			label=f"导入数据 → {label}",
 			command=lambda cid=cat_id: self._import_watchlist_from_file(cid))
-		menu.tk_popup(event.x_root, event.y_root)
+		if cat_id not in ("__all__", "__up__", "__down__"):
+			menu.add_separator()
+			menu.add_command(
+				label=f"清空板块内股票 — {label}",
+				command=lambda cid=cat_id: self._on_clear_watchlist_codes(cid))
+		return menu
 
 	def _open_add_to_watchlist_picker(self):
 		"""Open stock picker to add stocks to the currently active watchlist."""

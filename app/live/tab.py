@@ -10,7 +10,7 @@ import customtkinter as ctk
 from typing import Any, Dict, Optional
 
 from Lushan.data.manager import DataManager
-from Lushan.ui.theme import CTkColors, FONT_FAMILY
+from Lushan.ui.theme import CTkColors, FONT_FAMILY, c
 from Lushan.ui.dialogs import (
 	show_alert)
 from Lushan.ui.task_runner import TaskRunner
@@ -62,21 +62,14 @@ class LiveTab(LiveSidebarMixin, LiveTableMixin, LiveFiltersMixin, LiveTableMenuM
 		self.live_config = self.data.get_live_config()
 		self._cat_buttons: Dict[str, dict] = {}  # cat_id -> {frame, label, del_btn}
 		self._build_ui()
-		# Task runners (created after _build_ui so buttons & terminal exist).
+		# Task runner（菜单化工具栏后无按钮锚点；进度走状态栏 + 终端面板）。
 		self._market_runner = TaskRunner(
-			button=self.btn_market, button_text="更新行情数据",
-			term_panel=self, status_var=self.status_var, root=self.app.root)
-		self._live_runner = TaskRunner(
-			button=self.btn_update, button_text="更新实盘",
+			button_text="更新行情数据",
 			term_panel=self, status_var=self.status_var, root=self.app.root)
 		# Prediction state (managed independently of TaskRunner).
 		self._prediction_running = False
 		self._prediction_cancel: Optional[threading.Event] = None
 		self._prediction_queue: queue.Queue = queue.Queue()
-		self._prediction_saved_btn_text = "更新实盘"
-		self._prediction_saved_btn_fg = None
-		self._prediction_saved_btn_hover = None
-		self._prediction_saved_btn_text_color = None
 		self._load_default_model()
 
 	def _build_ui(self):
@@ -130,45 +123,14 @@ class LiveTab(LiveSidebarMixin, LiveTableMixin, LiveFiltersMixin, LiveTableMenuM
 			fg_color=CTkColors.TOPBAR_BG, text_color=CTkColors.MUTED,
 			font=(FONT_FAMILY, 11)).pack(side=LEFT, padx=(16, 0))
 
-		self.btn_update = ctk.CTkButton(
-			toolbar, text="更新实盘",
-			fg_color=CTkColors.BTN_PRIMARY_BG, text_color=CTkColors.BTN_PRIMARY_TEXT,
-			hover_color=CTkColors.BTN_PRIMARY_HOVER,
-			font=(FONT_FAMILY, 11, "bold"), height=32,
-			corner_radius=8, cursor="hand2", command=self._on_update_clicked)
-		self.btn_update.pack(side=RIGHT, padx=(0, 0))
-
-		self.btn_clear_records = ctk.CTkButton(
-			toolbar, text="清空实盘记录",
-			fg_color=CTkColors.CARD_ALT_BG, text_color=CTkColors.TEXT,
-			hover_color=CTkColors.BTN_DANGER_BG,
-			font=(FONT_FAMILY, 11, "bold"), height=32,
-			corner_radius=8, cursor="hand2", command=self._on_clear_records_clicked)
-		self.btn_clear_records.pack(side=RIGHT, padx=(0, 8))
-
-		self.btn_market = ctk.CTkButton(
-			toolbar, text="更新行情数据",
+		# 右侧单菜单按钮：更新实盘 / 更新行情数据 / 刷新 / 详细配置 / 清空实盘记录。
+		self.btn_menu = ctk.CTkButton(
+			toolbar, text="菜单 ▾",
 			fg_color=CTkColors.CARD_ALT_BG, text_color=CTkColors.TEXT,
 			hover_color=CTkColors.CARD_BG,
 			font=(FONT_FAMILY, 11, "bold"), height=32,
-			corner_radius=8, cursor="hand2", command=self._on_update_market_data_clicked)
-		self.btn_market.pack(side=RIGHT, padx=(0, 8))
-
-		self.btn_refresh = ctk.CTkButton(
-			toolbar, text="刷新",
-			fg_color=CTkColors.CARD_ALT_BG, text_color=CTkColors.TEXT,
-			hover_color=CTkColors.CARD_BG,
-			font=(FONT_FAMILY, 11, "bold"), height=32,
-			corner_radius=8, cursor="hand2", command=self._on_refresh_clicked)
-		self.btn_refresh.pack(side=RIGHT, padx=(0, 0))
-
-		self.btn_cfg = ctk.CTkButton(
-			toolbar, text="详细配置",
-			fg_color=CTkColors.CARD_ALT_BG, text_color=CTkColors.TEXT,
-			hover_color=CTkColors.CARD_BG,
-			font=(FONT_FAMILY, 11, "bold"), height=32,
-			corner_radius=8, cursor="hand2", command=self._open_live_config)
-		self.btn_cfg.pack(side=RIGHT, padx=(0, 8))
+			corner_radius=8, cursor="hand2", command=self._open_toolbar_menu)
+		self.btn_menu.pack(side=RIGHT, padx=(0, 0))
 
 		# 快照统计条：模型级实盘统计（切换模型 / 更新实盘后刷新）。
 		stats_bar = ctk.CTkFrame(self.parent, fg_color=CTkColors.SHELL_BG, height=22)
@@ -187,6 +149,37 @@ class LiveTab(LiveSidebarMixin, LiveTableMixin, LiveFiltersMixin, LiveTableMenuM
 		self._build_sidebar(main_area)
 		self._build_table(main_area)
 		self._build_terminal_panel()
+
+	def _open_toolbar_menu(self):
+		"""右侧菜单按钮：所有操作作为子项（运行中对应项变为终止）。"""
+		menu = self._build_toolbar_menu()
+		try:
+			menu.tk_popup(self.btn_menu.winfo_rootx(),
+						  self.btn_menu.winfo_rooty() + self.btn_menu.winfo_height())
+		finally:
+			menu.grab_release()
+
+	def _build_toolbar_menu(self) -> tk.Menu:
+		menu = tk.Menu(
+			self.app.root, tearoff=0,
+			bg=c(CTkColors.CARD_BG), fg=c(CTkColors.TEXT),
+			activebackground=c(CTkColors.ACCENT),
+			activeforeground=c(CTkColors.BTN_PRIMARY_TEXT),
+			font=(FONT_FAMILY, 12), relief="flat")
+		if self._prediction_running:
+			menu.add_command(label="终止更新实盘", command=self._on_update_clicked)
+		else:
+			menu.add_command(label="更新实盘", command=self._on_update_clicked)
+		if self._market_runner.running:
+			menu.add_command(label="终止行情更新", command=self._on_update_market_data_clicked)
+		else:
+			menu.add_command(label="更新行情数据", command=self._on_update_market_data_clicked)
+		menu.add_command(label="刷新", command=self._on_refresh_clicked)
+		menu.add_separator()
+		menu.add_command(label="详细配置", command=self._open_live_config)
+		menu.add_separator()
+		menu.add_command(label="清空实盘记录", command=self._on_clear_records_clicked)
+		return menu
 
 	def _load_default_model(self, restore_page: bool = False):
 		self._refresh_model_list()
@@ -312,9 +305,6 @@ class LiveTab(LiveSidebarMixin, LiveTableMixin, LiveFiltersMixin, LiveTableMenuM
 
 	def _on_refresh_clicked(self):
 		"""Reload all data caches and refresh the table."""
-		self.btn_refresh.configure(
-			text="刷新中…", state="disabled",
-			fg_color=CTkColors.BTN_PRIMARY_BG, text_color=CTkColors.BTN_PRIMARY_TEXT)
 		self.status_var.set("正在刷新数据…")
 		self.parent.update_idletasks()
 
@@ -326,17 +316,7 @@ class LiveTab(LiveSidebarMixin, LiveTableMixin, LiveFiltersMixin, LiveTableMenuM
 
 	def _on_refresh_done(self):
 		self._load_default_model(restore_page=True)
-		# Flash green to indicate success.
-		self.btn_refresh.configure(
-			text="✓ 刷新完成", fg_color=CTkColors.SUCCESS,
-			text_color="#ffffff")
-		self.status_var.set("刷新完成")
-		self.parent.after(1200, self._restore_refresh_btn)
-
-	def _restore_refresh_btn(self):
-		self.btn_refresh.configure(
-			text="刷新", state="normal",
-			fg_color=CTkColors.CARD_ALT_BG, text_color=CTkColors.TEXT)
+		self.status_var.set("✓ 刷新完成")
 
 	def _get_current_filtered_stock_codes(self) -> list[str]:
 		"""Return stock codes currently visible after live tab filtering."""
@@ -405,8 +385,7 @@ class LiveTab(LiveSidebarMixin, LiveTableMixin, LiveFiltersMixin, LiveTableMenuM
 		if self._saved_table_state:
 			saved_yview = self._saved_table_state.get("yview")
 			if saved_yview is not None:
-				self._data_canvas.after_idle(
-					lambda: self._data_canvas.yview_moveto(saved_yview[0]))
+				self._restore_scroll_offset(saved_yview)
 			self._saved_table_state = None
 		self._draw_header()
 		self._refresh_filter_status()

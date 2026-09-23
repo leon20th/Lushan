@@ -226,10 +226,12 @@ def open_stock_picker_dialog(
     initial_code: str | None = None,
     on_confirm=None,
     allow_all_market: bool = True,
+    clear_applies: bool = False,
 ):
     """Open a modal stock picker dialog.
 
     *stock_records*: pre-built search records. If None, built from all codes.
+    *clear_applies*: True 时「取消筛选」直接生效（回到全市场并关闭弹窗），无需再点「确定」。
     """
     if stock_records is None:
         stock_records = list_stock_search_records()
@@ -250,9 +252,16 @@ def open_stock_picker_dialog(
         result["code"] = panel.get_selected_code()
         dialog.destroy()
 
+    def _clear_filter():
+        panel._clear_selection()
+        if clear_applies:
+            # 取消筛选 = 回到全市场：直接生效并关闭，无需再点「确定」。
+            result["code"] = ""
+            dialog.destroy()
+
     btn_row = ctk.CTkFrame(card, fg_color="transparent")
     btn_row.pack(fill=X, padx=16, pady=(0, 12))
-    make_ghost_button(btn_row, "取消筛选", panel._clear_selection, height=34, font_size=12).pack(side=LEFT)
+    make_ghost_button(btn_row, "取消筛选", _clear_filter, height=34, font_size=12).pack(side=LEFT)
     make_ghost_button(btn_row, "取消", dialog.destroy, height=34, font_size=12).pack(side=RIGHT)
     ok_btn = make_primary_button(btn_row, "确定", _ok, height=34, font_size=12)
     ok_btn.pack(side=RIGHT, padx=(0, 8))

@@ -286,6 +286,13 @@ class StockListMixin:
 		self._stock_canvas.yview_moveto(target_top / max(1, total_h))
 
 	def _on_stock_scroll(self, event):
+		# Shift+滚轮 = 横向滑动（面板收窄时可见右侧内容）。
+		if event.state & 0x0001:
+			if event.num == 4 or (hasattr(event, "delta") and event.delta > 0):
+				self._stock_canvas.xview_scroll(-3, "units")
+			else:
+				self._stock_canvas.xview_scroll(3, "units")
+			return
 		top, bottom = self._stock_canvas.yview()
 		if event.num == 4 or (hasattr(event, "delta") and event.delta > 0):
 			if top <= 0.0:
@@ -309,6 +316,7 @@ class StockListMixin:
 			self.app.root, stock_records,
 			initial_code=self._stock_filter_code,
 			allow_all_market=True,
+			clear_applies=True,
 			title="筛选股票")
 		if result is None:
 			return
