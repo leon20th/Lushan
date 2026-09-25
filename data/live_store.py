@@ -12,6 +12,11 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
+try:
+    import orjson                      # 大记录加载/写入加速（276MB 加载 ~4.3s → ~1s）
+except ImportError:                    # 可选依赖：缺失时回退标准库
+    orjson = None
+
 from env_setting import ROOT
 from AshareData.utils.log_util import get_logger
 
@@ -63,16 +68,25 @@ class LiveTradingStore:
         if not self.path.exists():
             return {}
         try:
-            with self.path.open("r", encoding="utf-8") as f:
-                data = json.load(f)
-            return data if isinstance(data, dict) else {}
+            raw = self.path.read_bytes()
         except Exception:
             return {}
+        try:
+            data = orjson.loads(raw) if orjson is not None else json.loads(raw.decode("utf-8"))
+        except Exception:
+            try:
+                data = json.loads(raw.decode("utf-8"))
+            except Exception:
+                return {}
+        return data if isinstance(data, dict) else {}
 
     def save(self):
         self.path.parent.mkdir(parents=True, exist_ok=True)
-        with self.path.open("w", encoding="utf-8") as f:
-            json.dump(self.data, f, ensure_ascii=False, indent=2)
+        if orjson is not None:
+            data = orjson.dumps(self.data, option=orjson.OPT_INDENT_2)
+        else:
+            data = json.dumps(self.data, ensure_ascii=False, indent=2).encode("utf-8")
+        self.path.write_bytes(data)
 
     # ---- Query ----
     def model_keys(self) -> List[str]:

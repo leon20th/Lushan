@@ -12,6 +12,7 @@
 """
 
 import os
+import threading
 from typing import List, Optional
 
 from Lushan.data.live_config import LiveConfigStore
@@ -78,13 +79,25 @@ class DataManager:
     # Convenience: load all
     # ==================================================================
     def load_all(self):
-        """Eager-load all lazy data.  Call during splash screen or init."""
+        """Eager-load all lazy data.  Call during splash screen or init.
+
+        重索引（涨跌停原因 ≈2s）改后台线程预热，不阻塞启动；
+        首次使用时若未就绪会在内部构建锁上等待。
+        """
         self.get_limit_reason_store()
-        self.get_kpl_latest_hits()
         self.get_suspended_stocks()
         self.get_trade_dates()
         self.get_dataset_meta()
         self.get_watchlist_store()
+
+        def _warm():
+            try:
+                self.get_limit_reason_store().warm()
+                self.get_kpl_latest_hits()
+            except Exception as exc:
+                logger.warning(f"索引预热失败: {exc}")
+
+        threading.Thread(target=_warm, name="data-warm", daemon=True).start()
         logger.info("all data loaded")
 
     # ==================================================================

@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import os
 import re
+import threading
 from typing import Any
 
 import pandas as pd
@@ -22,6 +23,15 @@ from AshareData.paths import BUILT_DATA_DIR
 UPDOWN_PARQUET = f"{BUILT_DATA_DIR}/updown_limit.parquet"
 
 _REASON_SPLIT_RE = re.compile(r"\s*(?:\+|；|;|\|\|)\s*")
+
+_LOAD_LOCK = threading.RLock()   # 后台预热与前台首用串行化
+
+
+def _serialized(fn):
+	def wrapper(*args, **kwargs):
+		with _LOAD_LOCK:
+			return fn(*args, **kwargs)
+	return wrapper
 
 
 class LimitReasonStore:
@@ -61,6 +71,11 @@ class LimitReasonStore:
 				out[code] = (date_key, payload)
 		return out
 
+	def warm(self):
+		"""后台预热：触发一次完整加载（幂等；按 mtime 缓存）。"""
+		self._load()
+
+	@_serialized
 	def _load(self) -> dict[str, dict[str, dict[str, Any]]]:
 		if not os.path.exists(self.parquet_path):
 			self._mtime = None

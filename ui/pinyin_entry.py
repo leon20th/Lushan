@@ -25,6 +25,7 @@ Usage::
 
 from __future__ import annotations
 
+import threading
 import tkinter as tk
 from collections import defaultdict
 from typing import Dict, List, Tuple
@@ -34,7 +35,20 @@ from typing import Dict, List, Tuple
 # ======================================================================
 _CHAR_FREQ_RANK: Dict[str, int] | None = None
 
+_BUILD_LOCK = threading.RLock()   # 索引构建锁（后台预热与前台首用串行化；可重入）
 
+
+def _serialized(fn):
+    """给惰性索引构建函数加构建锁（缓存命中路径开销可忽略）。"""
+
+    def wrapper(*args, **kwargs):
+        with _BUILD_LOCK:
+            return fn(*args, **kwargs)
+
+    return wrapper
+
+
+@_serialized
 def _char_freq_rank() -> Dict[str, int]:
     """Return ``{char: rank}`` where rank 0 = most frequent CJK character.
 
@@ -171,6 +185,7 @@ def _prefix_syllables(prefix: str) -> List[str]:
 _reverse_index: Dict[str, List[Tuple[str, int, int]]] | None = None
 
 
+@_serialized
 def _ensure_index() -> Dict[str, List[Tuple[str, int, int]]]:
     """Build pinyin→character reverse index from pypinyin's dictionary.
 
@@ -276,6 +291,7 @@ _JIEBA_REVERSE: Dict[str, List[Tuple[str, int]]] | None = None
 _SORTED_JIEBA_WORDS: List[Tuple[str, int]] | None = None
 
 
+@_serialized
 def _ensure_jieba_index() -> Dict[str, List[Tuple[str, int]]]:
     """Build a pinyin→[(word, frequency), …] index from jieba's dictionary.
 
@@ -321,7 +337,8 @@ def _preload():
     _ensure_jieba_index()
 
 
-_preload()
+# 后台线程预热索引（不阻塞启动；前台首用会在构建锁上等待而非重复构建）。
+threading.Thread(target=_preload, name="pinyin-preload", daemon=True).start()
 # 3.  PinyinEntry widget
 # ======================================================================
 class PinyinEntry(tk.Frame):
