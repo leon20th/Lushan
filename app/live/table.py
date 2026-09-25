@@ -41,7 +41,7 @@ class LiveTableMixin:
 		板数仅当涨停就发生在当天时追加——历史涨停的连板文本不代表当前状态。"""
 		if not hit:
 			return ""
-		parts = [_PAREN_RE.sub("", hit.get("zs_name") or "").strip()]
+		parts = [_PAREN_RE.sub("", hit.get("theme") or hit.get("zs_name") or "").strip()]
 		seg = _PAREN_RE.sub("", hit.get("segment") or "").strip()
 		if seg and seg != parts[0]:
 			parts.append(seg)
@@ -589,7 +589,7 @@ class LiveTableMixin:
 			trade_count = int(rec.get("trade_count", 0))
 			nav = float(rec.get("nav", 1.0))
 
-			# KPL题材: 取最近一次开盘啦涨停归类（多题材逗号串取首个）；
+			# KPL题材: 取最近一次开盘啦涨停归类（实体化解析：复合组按 primary 实体）；
 			# 板数仅当该次涨停就是当天时显示。
 			pure_code = code.split(".", 1)[-1] if "." in code else code
 			kpl_theme = self._format_kpl_theme(kpl_hits.get(pure_code), status_date)

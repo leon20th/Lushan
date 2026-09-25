@@ -65,7 +65,7 @@ class DataManager:
         self._notrade_stocks: dict = {}
         self._notrade_mtime = None
 
-        # ---- 日线收盘价尾部读取缓存（get_close_on；按文件 mtime 失效） ----
+        # ---- 日线收盘价缓存（get_close_on/get_gain_over；按 v2 文件 mtime 失效） ----
         self._close_cache: dict = {}
 
         # ---- 自选股分类 ----
@@ -242,12 +242,12 @@ class DataManager:
         self._notrade_mtime = None
 
     # ==================================================================
-    # kline close — 单股指定日期收盘价 / N 日涨幅（日线 CSV 尾部读取，按 mtime 缓存）
+    # kline close — 单股指定日期收盘价 / N 日涨幅（v2 读时复权，按 mtime 缓存）
     # ==================================================================
     def get_close_on(self, code: str, date_key: str) -> Optional[float]:
-        """{code} 在 {date_key(YYYYMMDD)} 的收盘价；文件缺失/无法解析 → None。
+        """{code} 在 {date_key(YYYY-MM-DD)} 的收盘价；文件缺失/无法解析 → None。
 
-        读 daily_kline/{code}.csv 尾部窗口取目标日（缺失回退最新收盘）。"""
+        读 v2 日线（前复权）取目标日（缺失回退最新收盘）。"""
         rows = self._close_rows(code)
         for d, cl in rows:
             if d == date_key:
@@ -257,7 +257,7 @@ class DataManager:
     def get_gain_over(self, code: str, date_key: str, days: int = 5) -> Optional[float]:
         """{code} 截至 {date_key} 的 N 个交易日涨幅：close[t] / close[t-N] − 1。
 
-        历史不足（尾部窗口内无第 N 行）或文件缺失 → None。"""
+        历史不足或文件缺失 → None。"""
         rows = self._close_rows(code)
         if not rows:
             return None
@@ -268,39 +268,19 @@ class DataManager:
         return rows[idx][1] / base - 1.0 if base > 0 else None
 
     def _close_rows(self, code: str) -> list:
-        """日线尾部 [(date, close), ...]（按文件 mtime 缓存；缺失 → []）。"""
-        from AshareData.paths import DAILY_KLINE_DIR
-        path = f"{DAILY_KLINE_DIR}/{code}.csv"
+        """v2 日线前复权 [(date, close), ...]（读时复权 adapter；按文件 mtime 缓存；缺失 → []）。"""
+        from AshareData.datautils.kline_scripts.quick_kline import V2_DIR
+        from AshareData.utils.kline_data_utils.kline_v2_reader import close_rows
+        path = f"{V2_DIR}/{code}.csv"
         try:
             mtime = os.path.getmtime(path)
         except OSError:
             return []
         cached = self._close_cache.get(code)
         if cached is None or cached[0] != mtime:
-            cached = (mtime, self._read_kline_tail(path))
+            cached = (mtime, close_rows(code))
             self._close_cache[code] = cached
         return cached[1]
-
-    @staticmethod
-    def _read_kline_tail(path: str, tail_bytes: int = 8192) -> list:
-        """日线 CSV 尾部 [(date, close), ...]（文件序 = 时间序，含最后若干行）。"""
-        with open(path, "rb") as f:
-            f.seek(0, os.SEEK_END)
-            size = f.tell()
-            f.seek(max(0, size - tail_bytes))
-            text = f.read().decode("utf-8", errors="ignore")
-        lines = text.splitlines()
-        if size > tail_bytes and lines:
-            lines = lines[1:]   # 首行可能被截断
-        rows = []
-        for line in lines:
-            parts = line.split(",")
-            if len(parts) > 5 and parts[5]:
-                try:
-                    rows.append((parts[0].strip(), float(parts[5])))
-                except ValueError:
-                    continue
-        return rows
 
     # ==================================================================
     # watchlist — 自选股分类

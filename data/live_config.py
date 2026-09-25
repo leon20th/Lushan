@@ -29,7 +29,7 @@ LIVE_CONFIG_FILE = (
 )
 
 # 默认可见系列（其余隐藏；详细配置面板可修改）
-DEFAULT_VISIBLE_SERIES: List[str] = ["g13dual10f", "g14dualh60_plp2", "g13dual10f_armA_all"]
+DEFAULT_VISIBLE_SERIES: List[str] = ["g13dual10f", "g14dualh60_plp2", "g13dual10f_armA_all", "g13dual10f_armA_heads_e6"]
 
 # 内置实盘口径（用户不可见；详细配置里可覆盖）
 # g13（v18b 带摩擦，训练无名额）= 单票资金双边费（与 params.json 训练口径一致）。
@@ -45,6 +45,13 @@ BUILTIN_PROFILES: Dict[str, dict] = {
     },
     # g13dual10f_armA_all（armA 编码器 + 全参微调）= 资金池 N8 双边费（与十档评估口径一致）。
     "g13dual10f_armA_all": {
+        "mode": "portfolio", "n_slots": 8,
+        "fee_buy_bps": 2.5, "fee_sell_bps": 12.5,
+        "sizing_mode": "cash_over_rem",
+    },
+    # g13dual10f_armA_heads_e6（E1 配方 H=6 极端回合实验，2026-09-24）= 资金池 N8 双边费
+    # （镜像 e6 的 93 步评估口径，实盘行为可与 E 系对照数字直接互看）。
+    "g13dual10f_armA_heads_e6": {
         "mode": "portfolio", "n_slots": 8,
         "fee_buy_bps": 2.5, "fee_sell_bps": 12.5,
         "sizing_mode": "cash_over_rem",

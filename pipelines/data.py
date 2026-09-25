@@ -32,7 +32,7 @@ logger = get_logger("Lushan.pipelines.data")
 STATE_SEQ_LEN = 60  # state_model 滑窗长度
 
 MARKET_DATA_SCRIPTS = [
-	"run.sh",   # 仓库根统一流水线：kline+三个爬取源 → build_all_feature
+	"run.sh",   # 仓库根统一流水线：update_all（v2 kline+m15+新闻+榜单 → build_all_feature）
 ]
 
 
