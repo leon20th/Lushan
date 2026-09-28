@@ -281,10 +281,10 @@ class DataManager:
         return rows[idx][1] / base - 1.0 if base > 0 else None
 
     def _close_rows(self, code: str) -> list:
-        """v2 日线前复权 [(date, close), ...]（读时复权 adapter；按文件 mtime 缓存；缺失 → []）。"""
-        from AshareData.datautils.kline_scripts.quick_kline import V2_DIR
-        from AshareData.utils.kline_data_utils.kline_v2_reader import close_rows
-        path = f"{V2_DIR}/{code}.csv"
+        """ts 日线前复权 [(date, close), ...]（读时复权 adapter；按文件 mtime 缓存；缺失 → []）。"""
+        from AshareData.paths import DAILY_KLINE_TS_DIR
+        from AshareData.utils.kline_data_utils.kline_ts_reader import close_rows
+        path = f"{DAILY_KLINE_TS_DIR}/{code}.csv"
         try:
             mtime = os.path.getmtime(path)
         except OSError:
