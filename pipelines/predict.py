@@ -18,6 +18,7 @@ from __future__ import annotations
 import contextlib
 import queue
 import threading
+import time
 from typing import Any, Dict, Optional
 
 from RegimeFramework.regime_models.regime_denoise_notrade_multitask_conformer_macd.predict_ppo_general import (
@@ -115,8 +116,10 @@ class InferenceConfig:
 class MachineAssistant:
 	"""Lazy-loads the PPO predictor and caches per-round predictions."""
 
-	def __init__(self, device: str = "cpu", model_key: str = DEFAULT_PPO_MODEL_KEY):
-		self.device = device
+	def __init__(self, device: Optional[str] = None, model_key: str = DEFAULT_PPO_MODEL_KEY):
+		# device 与 InferenceConfig 同口径（None → 有加速就用）；原先硬编码 "cpu" 会让
+		# _ensure_predictor 另建一份 CPU 预测器，而实盘 rollout 走的是 mps/cuda。
+		self.device = device or pick_device()
 		self._model_key = resolve_machine_model_key(model_key)
 		self._predictors: Dict[tuple, Any] = {}
 		self._prediction = None
@@ -421,10 +424,15 @@ def run_live_prediction(machine, store, data, model_key: str, start_date: str, e
 
 	carries = {code: cs for code in existing_stocks if (cs := _carry_of(code))}
 
+	_t_day0 = time.time()
+
 	def _on_day(done, total):
-		if done == 1 or done % 5 == 0 or done == total:
-			progress_queue.put(("log", (f"回放决策日 {done}/{total}", "")))
-			progress_queue.put(("status", f"回放决策日 {done}/{total}"))
+		# 每个决策日都报（原为每 5 天一行 ⇒ 首轮 30 天有 20s 静默，极易被当成卡死），
+		# 并带上已用/预计剩余时间。实测 4967 次进度写入 UI 累计仅 0.2s，无性能顾虑。
+		el = time.time() - _t_day0
+		eta = el / max(1, done) * (total - done)
+		progress_queue.put(("log", (f"回放决策日 {done}/{total}  已用 {el:.0f}s  约剩 {eta:.0f}s", "")))
+		progress_queue.put(("status", f"回放决策日 {done}/{total}（已用 {el:.0f}s，约剩 {eta:.0f}s）"))
 
 	results = machine.rollout_range(
 		start_date=start_date, end_date=end_date, carries=carries,

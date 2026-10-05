@@ -136,7 +136,7 @@ class KlineBootCampApp:
 
 		self.round_data = RoundDataProvider(seq_len=TOTAL_BARS)
 		self.history = HistoryStore(HISTORY_FILE)
-		self.machine = MachineAssistant(device="cpu")
+		self.machine = MachineAssistant()
 		self.limit_reason_store = LimitReasonStore()
 
 		self.current_account = self.history.resolve_initial_account()
