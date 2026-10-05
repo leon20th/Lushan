@@ -210,7 +210,8 @@ class MachineAssistant:
 
 	def get_predictor(self, model_key: str, device: str = "cpu"):
 		"""Return a cached predictor for (model_key, device), creating if needed."""
-		norm_key = normalize_ppo_model_key(model_key)
+		# 也可能来自持久化的 old 键（历史 round）→ 与本机可用集求交，避免「旧键就崩」
+		norm_key = resolve_machine_model_key(model_key)
 		cache_key = (norm_key, device)
 		predictor = self._predictors.get(cache_key)
 		if predictor is not None:
