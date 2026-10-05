@@ -30,6 +30,7 @@ from RegimeFramework.regime_models.regime_denoise_notrade_multitask_conformer_ma
 )
 
 from AshareData.utils.log_util import get_logger
+from env_setting import pick_device
 from Lushan.pipelines.data import STATE_SEQ_LEN
 
 logger = get_logger("Lushan.pipelines.predict")
@@ -86,7 +87,8 @@ class InferenceConfig:
 	def __init__(self):
 		import torch
 		self.has_cuda: bool = torch.cuda.is_available()
-		self.device: str = "cuda" if self.has_cuda else "cpu"
+		# auto：有 NVIDIA 用 cuda，Apple Silicon 用 mps（M5 实测前向与 CPU 逐位一致、约 2×），否则 cpu
+		self.device: str = pick_device()
 		if self.has_cuda:
 			vram_gb = torch.cuda.get_device_properties(0).total_memory / (1024 ** 3)
 			# Conservative batch sizes — attention layers scale quadratically.
@@ -257,8 +259,8 @@ class MachineAssistant:
 		mk = model_key or self._model_key
 		predictor = self.get_predictor(mk, dev)
 
-		# Move tensors to device.
-		if cfg.has_cuda:
+		# Move tensors to device（非 cpu 一律对齐，含 mps；原先只看 has_cuda 会让 mps 下设备不一致）。
+		if str(dev) != "cpu":
 			batch = {k: v.to(dev) if isinstance(v, torch.Tensor) else v for k, v in batch.items()}
 
 		# Build context managers for inference_mode + optional AMP.
