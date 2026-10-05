@@ -2,6 +2,8 @@
 # -*- coding: utf-8 -*-
 """Modal dialog helpers using in-window overlays (no Toplevel, no WM issues)."""
 
+from __future__ import annotations
+
 import tkinter as tk
 import customtkinter as ctk
 
@@ -145,7 +147,8 @@ class _InlineOverlay:
         # rather than a delayed stutter from after_idle.
         self.card.place_forget()
         try:
-            self.root.update()
+            # update_idletasks：只重绘，不用 update()（部分 Tk 8.5 在 macOS 上 update() 会卡死）
+            self.root.update_idletasks()
         except Exception:
             pass
         self.card.destroy()

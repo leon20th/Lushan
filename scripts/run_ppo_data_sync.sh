@@ -13,7 +13,14 @@
 #   - 覆盖/新增 scrap 后必须跑 build_all_feature（updown/market/pct_rank 增量重算）。
 set -e
 cd "$(dirname "$0")/../../.."
-PY=${PYTHON_BIN:-/home/leon/tonghuashun/bin/python}
+# 解释器选择（兼容 Linux/macOS）：PYTHON_BIN 覆盖 → 仓库 .venv → python3
+if [[ -n "${PYTHON_BIN:-}" ]]; then
+	PY="$PYTHON_BIN"
+elif [[ -x ".venv/bin/python" ]]; then
+	PY=".venv/bin/python"
+else
+	PY="python3"
+fi
 RG=RegimeFramework/dataset
 PPO=AshareData/dataset
 FORCE=${1:-}

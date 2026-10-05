@@ -7,6 +7,8 @@ Provides:
 - ``open_stock_picker_dialog`` — modal wrapper around ``StockPickerPanel``.
 """
 
+from __future__ import annotations
+
 from tkinter import BOTH, LEFT, RIGHT, X, Y, StringVar
 import tkinter as tk
 import customtkinter as ctk

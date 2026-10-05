@@ -13,6 +13,8 @@ services/live_prediction.py（实盘增量 rollout）：
 本模块不直接依赖 model_framework.dataloader。
 """
 
+from __future__ import annotations
+
 import contextlib
 import queue
 import threading
@@ -47,11 +49,35 @@ def available_machine_versions(model_key: str) -> list[str]:
 
 
 def default_machine_model_key() -> str:
-	return DEFAULT_PPO_MODEL_KEY
+	return resolve_machine_model_key(None)
+
+
+def resolve_machine_model_key(model_key: str | None = None) -> str:
+	"""把模型键解析为「本机可用」的键；请求键不存在时回退到首个可用模型并告警。
+
+	硬编码的 DEFAULT_PPO_MODEL_KEY（g10v18b:best）在不同机器上未必存在（模型集不同，
+	如本机只有 g13dual10f*/g14dualh60*），原先会让启动直接 ValueError。这里保证总能
+	返回一个可用键，避免「换台机器就启动不了」。
+	"""
+	try:
+		return normalize_ppo_model_key(model_key)
+	except ValueError:
+		avail = available_ppo_model_keys()
+		if not avail:
+			raise
+		fallback = avail[0]
+		logger.warning(
+			"模型 %s 在本机不可用 → 回退到 %s（可选: %s）",
+			model_key or DEFAULT_PPO_MODEL_KEY, fallback, ", ".join(avail))
+		return normalize_ppo_model_key(fallback)
 
 
 def machine_model_label(model_key: str | None) -> str:
-	return ppo_model_label(model_key)
+	"""模型显示名；键不可用时返回原键字符串（不抛错，避免 UI 因陈旧绑定崩溃）。"""
+	try:
+		return ppo_model_label(model_key)
+	except Exception:
+		return str(model_key or "")
 
 
 class InferenceConfig:
@@ -89,7 +115,7 @@ class MachineAssistant:
 
 	def __init__(self, device: str = "cpu", model_key: str = DEFAULT_PPO_MODEL_KEY):
 		self.device = device
-		self._model_key = normalize_ppo_model_key(model_key)
+		self._model_key = resolve_machine_model_key(model_key)
 		self._predictors: Dict[tuple, Any] = {}
 		self._prediction = None
 		self._summary = None

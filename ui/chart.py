@@ -2,6 +2,8 @@
 # -*- coding: utf-8 -*-
 """Matplotlib rendering for the K-line chart: candles, MAs, volume/turnover, MACD, markers."""
 
+from __future__ import annotations
+
 from dataclasses import dataclass, field
 from typing import List, Optional
 

@@ -2,6 +2,8 @@
 # -*- coding: utf-8 -*-
 """训练人机对弈 mixin: robot account / 机器模型状态与配置."""
 
+from __future__ import annotations
+
 import threading
 
 from Lushan.ui.theme import (

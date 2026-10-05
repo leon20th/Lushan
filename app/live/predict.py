@@ -148,7 +148,7 @@ class LivePredictMixin:
 		self._term_write(f"模型: {model_key}  区间: {start_date} ~ {end_date}", "header")
 		self._term_write("正在加载模型…", "step")
 		self.status_var.set("正在加载模型…")
-		self.app.root.update()
+		self.app.root.update_idletasks()
 
 		try:
 			dev = self.app.machine.inference_config.device
@@ -163,7 +163,7 @@ class LivePredictMixin:
 
 		self._term_write("模型加载完成，开始预测…", "ok")
 		self.status_var.set("正在预测…")
-		self.app.root.update()
+		self.app.root.update_idletasks()
 
 		# ── Step 2: start prediction in a daemon thread ────────────────
 		self._prediction_running = True

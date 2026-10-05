@@ -2,6 +2,8 @@
 # -*- coding: utf-8 -*-
 """K线训练营 tab: interactive trading practice (assembled from mixins)."""
 
+from __future__ import annotations
+
 from tkinter import BOTH, LEFT, RIGHT, TOP, BOTTOM, X, Y, StringVar
 import tkinter as tk
 import customtkinter as ctk

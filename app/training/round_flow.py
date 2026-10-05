@@ -2,6 +2,8 @@
 # -*- coding: utf-8 -*-
 """训练回合流程 mixin: 开仓/持仓/卖出/结算/快照回看/统计."""
 
+from __future__ import annotations
+
 import tkinter as tk
 
 import numpy as np

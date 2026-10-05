@@ -6,6 +6,8 @@ Owns user account rounds, a nested ``__robots__`` dict with per-robot buckets,
 and a ``__meta__`` section that remembers the last-active user/robot account.
 """
 
+from __future__ import annotations
+
 import json
 import math
 from pathlib import Path
@@ -28,12 +30,18 @@ logger = get_logger("Lushan.history_store")
 
 
 def _normalize_bound_model_key(model_key: str | None) -> str:
-	"""已绑定模型 key 的宽容归一化：注册表已下线的旧模型回落到默认模型。"""
+	"""已绑定模型 key 的宽容归一化：注册表已下线的旧模型回落到「本机可用」的模型。
+
+	回落目标必须也是本机可用的键——此前直接回落 DEFAULT_PPO_MODEL_KEY，若该默认键
+	在本机同样不存在（模型集不同）会二次报错，导致启动失败。
+	"""
 	try:
 		return normalize_ppo_model_key(model_key)
 	except ValueError:
-		logger.warning("robot 绑定的模型已下线: %s → 回落 %s", model_key, DEFAULT_PPO_MODEL_KEY)
-		return DEFAULT_PPO_MODEL_KEY
+		from Lushan.pipelines.predict import resolve_machine_model_key
+		fallback = resolve_machine_model_key(None)
+		logger.warning("robot 绑定的模型已下线: %s → 回落 %s", model_key, fallback)
+		return fallback
 
 
 class HistoryStore:

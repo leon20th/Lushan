@@ -183,6 +183,27 @@ class StartupOverlay:
         except tk.TclError:
             pass
 
+    def show_error(self, message):
+        """在启动页上显示错误（而不是静默停住/白屏），并把错误文案记录到 _error。"""
+        self._error = message
+        if self._anim_id is not None:
+            try:
+                self.root.after_cancel(self._anim_id)
+            except Exception:
+                pass
+            self._anim_id = None
+        if self._canvas is not None:
+            try:
+                self._canvas.itemconfigure(self._status_id, text="启动失败")
+                self._canvas.create_text(
+                    self.root.winfo_width() // 2 or 900,
+                    (self.root.winfo_height() or 1100) // 2 + 110,
+                    text=str(message)[:600],
+                    fill="#ff6b6b", width=1000, font=(FONT_FAMILY, 13),
+                )
+            except Exception:
+                pass
+
     def destroy(self):
         if self._anim_id is not None:
             self.root.after_cancel(self._anim_id)

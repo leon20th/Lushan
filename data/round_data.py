@@ -2,6 +2,8 @@
 # -*- coding: utf-8 -*-
 """Load and cache per-code K-line rounds from the PPO base_feature dataset."""
 
+from __future__ import annotations
+
 import random
 import threading
 from dataclasses import dataclass

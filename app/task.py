@@ -5,6 +5,8 @@
 All heavy imports are deferred so the splash screen appears instantly.
 """
 
+from __future__ import annotations
+
 import argparse
 import threading
 from tkinter import StringVar
@@ -75,34 +77,49 @@ class KlineBootCampApp:
 		from Lushan.ui.startup import StartupOverlay
 		self._overlay = overlay = StartupOverlay(self.root)
 		overlay.show()
-		self.root.update()
+		# 强制重绘用 update_idletasks（只处理重绘/空闲任务）。
+		# 不用 root.update()：部分 Tk 8.5 构建在 macOS 上 update() 会占满 CPU 卡死，
+		# 导致启动流程停在这一步（表现为窗口白屏、无任何内容）。
+		self.root.update_idletasks()
+
+		def _paint(pct, status):
+			overlay.set_progress(pct, status)
+			self.root.update_idletasks()
+
+		def _guard(step):
+			"""单个启动步骤失败时不再静默——把错误显示出来，避免停在白屏/启动页。"""
+			try:
+				step()
+			except Exception as e:
+				import traceback
+				tb = traceback.format_exc()
+				print(f'[启动失败] {type(e).__name__}: {e}\n{tb}', flush=True)
+				try:
+					overlay.show_error(f'{type(e).__name__}: {e}')
+				except Exception:
+					pass
 
 		def _step1():
-			overlay.set_progress(0.10, "正在初始化服务...")
-			self.root.update()
+			_paint(0.10, "正在初始化服务...")
 			self.root.after(30, _step2)
 
 		def _step2():
-			self._init_services()
-			overlay.set_progress(0.35, "正在加载数据索引...")
-			self.root.update()
+			_guard(self._init_services)
+			_paint(0.35, "正在加载数据索引...")
 			self.root.after(30, _step3)
 
 		def _step3():
-			self._init_data()
-			overlay.set_progress(0.55, "正在构建界面...")
-			self.root.update()
+			_guard(self._init_data)
+			_paint(0.55, "正在构建界面...")
 			self.root.after(30, _step4)
 
 		def _step4():
-			self._build_ui()
-			overlay.set_progress(0.80, "正在预加载实盘...")
-			self.root.update()
+			_guard(self._build_ui)
+			_paint(0.80, "正在预加载实盘...")
 			self.root.after(30, _step5)
 
 		def _step5():
-			overlay.set_progress(1.0, "准备就绪")
-			self.root.update()
+			_paint(1.0, "准备就绪")
 			self.root.after(400, _done)
 
 		def _done():
