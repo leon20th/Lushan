@@ -35,9 +35,8 @@ class ChartViewMixin:
 			parent, variable=self.chart_theme_var,
 			values=[theme["label"] for theme in CHART_THEMES.values()],
 			state="readonly", width=90,
-			font=(FONT_FAMILY, 11, "bold"))
+			font=(FONT_FAMILY, 11, "bold"), command=self._on_theme_combobox_selected)
 		self.theme_option.pack(side=LEFT)
-		self.theme_option.bind("<<ComboboxSelected>>", self._on_theme_combobox_selected)
 
 	def _build_subchart_selector(self, parent: tk.Widget):
 		ctk.CTkLabel(
@@ -48,9 +47,8 @@ class ChartViewMixin:
 			parent, variable=self.subchart_metric_var,
 			values=["成交量", "换手率"],
 			state="readonly", width=120,
-			font=(FONT_FAMILY, 11, "bold"))
+			font=(FONT_FAMILY, 11, "bold"), command=self._on_subchart_metric_selected)
 		self.subchart_option.pack(side=LEFT)
-		self.subchart_option.bind("<<ComboboxSelected>>", self._on_subchart_metric_selected)
 
 	def _build_chart_area(self, parent: tk.Widget):
 		chart_card = ctk.CTkFrame(parent, fg_color=CTkColors.CHART_WRAP_BG, border_width=1, border_color=CTkColors.BORDER_SOFT)
@@ -83,13 +81,15 @@ class ChartViewMixin:
 	def _current_chart_theme(self) -> dict:
 		return get_chart_theme(self.chart_theme_key)
 
-	def _on_theme_combobox_selected(self, _event=None):
+	def _on_theme_combobox_selected(self, _value=None):
 		self.chart_theme_key = find_chart_theme_key_by_label(self.chart_theme_var.get(), self.chart_theme_key)
 		self.figure.set_facecolor(self._current_chart_theme()["figure_bg"])
 		self._redraw_current_chart()
 
-	def _on_subchart_metric_selected(self, _event=None):
-		self.subchart_metric_key = "turnover" if self.subchart_metric_var.get() == "换手率" else "volume"
+	def _on_subchart_metric_selected(self, value=None):
+		# command= 会把选中的文本传进来；不依赖 CTk 的 variable 同步。
+		label = value or self.subchart_metric_var.get()
+		self.subchart_metric_key = "turnover" if label == "换手率" else "volume"
 		self._redraw_current_chart()
 
 	def _on_chart_theme_changed(self):

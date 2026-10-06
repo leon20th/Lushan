@@ -49,9 +49,8 @@ class ChartPanelMixin:
 		self._subchart_var = StringVar(value="成交量")
 		subchart_combo = ctk.CTkComboBox(
 			info_bar, variable=self._subchart_var, state="readonly", font=(FONT_FAMILY, 11), width=90,
-			values=["成交量", "换手率"])
+			values=["成交量", "换手率"], command=self._on_subchart_changed)
 		subchart_combo.pack(side=RIGHT)
-		subchart_combo.bind("<<ComboboxSelected>>", self._on_subchart_changed)
 
 		ctk.CTkLabel(
 			info_bar, text="副图:", fg_color=CTkColors.CHART_WRAP_BG,
@@ -80,21 +79,6 @@ class ChartPanelMixin:
 		self.canvas.widget.pack(fill=BOTH, expand=True)
 		self.chart_renderer = ChartRenderer(self.figure, self.ax_price, self.ax_volume, self.ax_macd, self.canvas)
 		self.canvas.mpl_connect("button_press_event", self._on_chart_click)
-
-		# Viewport info row (below the chart): view range + how to pan.
-		nav_bar = ctk.CTkFrame(chart_card, fg_color=CTkColors.CHART_WRAP_BG)
-		nav_bar.pack(fill=X, pady=(4, 0))
-
-		self._view_label_var = StringVar(value="")
-		ctk.CTkLabel(
-			nav_bar, textvariable=self._view_label_var,
-			fg_color=CTkColors.CHART_WRAP_BG, text_color=CTkColors.MUTED,
-			font=(FONT_FAMILY, 9)).pack(side=LEFT)
-
-		ctk.CTkLabel(
-			nav_bar, text="拖拽 / 滚轮 / 触控板 可左右滑动 | ←→键步进",
-			fg_color=CTkColors.CHART_WRAP_BG, text_color=CTkColors.MUTED,
-			font=(FONT_FAMILY, 9)).pack(side=RIGHT)
 
 		# Bind chart interaction events.
 		tk_widget = self.canvas.get_tk_widget()
@@ -258,8 +242,6 @@ class ChartPanelMixin:
 		except Exception as exc:
 			logger.warning("chart draw failed: %s", exc)
 
-		self._update_view_label()
-
 	def _draw_chart_viewport_fast(self):
 		"""Redraw the current viewport in-place for smoother drag/scroll/pan."""
 		if self._full_df is None or self._full_df.empty:
@@ -287,8 +269,6 @@ class ChartPanelMixin:
 		except Exception as exc:
 			logger.warning("fast chart draw failed: %s", exc)
 
-		self._update_view_label()
-
 	def _pan_chart(self, delta: int):
 		"""Pan the chart by *delta* bars (negative = left/older)."""
 		if self._full_df is None:
@@ -296,22 +276,6 @@ class ChartPanelMixin:
 		total = len(self._full_df)
 		self._view_start = max(0, min(self._view_start + delta, total - self._view_window))
 		self._draw_chart_viewport_fast()
-
-	def _update_view_label(self):
-		"""Update the viewport position label."""
-		if self._full_df is None:
-			self._view_label_var.set("")
-			return
-		total = len(self._full_df)
-		end = min(self._view_start + self._view_window, total)
-		try:
-			d_start = self._full_df.iloc[self._view_start]["date"].strftime("%m-%d")
-			d_end = self._full_df.iloc[end - 1]["date"].strftime("%m-%d")
-		except Exception:
-			d_start = d_end = ""
-		self._view_label_var.set(
-			f"{d_start}~{d_end}  ({self._view_start + 1}-{end}/{total})"
-		)
 
 	def _on_chart_press(self, event):
 		self._drag_start_x = event.x
@@ -347,8 +311,10 @@ class ChartPanelMixin:
 		if bars:
 			self._pan_chart(bars)
 
-	def _on_subchart_changed(self, _event=None):
-		self._subchart_metric_key = "turnover" if self._subchart_var.get() == "换手率" else "volume"
+	def _on_subchart_changed(self, value=None):
+		# command= 会把选中的文本传进来；不依赖 CTk 的 variable 同步。
+		label = value or self._subchart_var.get()
+		self._subchart_metric_key = "turnover" if label == "换手率" else "volume"
 		if self._full_df is not None:
 			self._draw_chart_viewport()
 

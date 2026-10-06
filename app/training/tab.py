@@ -157,9 +157,9 @@ class TrainingTab(RoundFlowMixin, MachineFlowMixin, TrainingDialogsMixin, ChartV
 			variable=self.app.account_select_var,
 			values=self.app.history.account_names(),
 			state="readonly",
-			font=(FONT_FAMILY, 12, "bold"), width=180)
+			font=(FONT_FAMILY, 12, "bold"), width=180,
+			command=self.app._on_account_combobox_selected)
 		self.account_option.pack(side=LEFT)
-		self.account_option.bind("<<ComboboxSelected>>", self.app._on_account_combobox_selected)
 
 		action_row = ctk.CTkFrame(account_top_row, fg_color=CTkColors.TOPBAR_BG)
 		action_row.pack(side=LEFT, padx=(10, 0))

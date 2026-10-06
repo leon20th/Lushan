@@ -276,7 +276,7 @@ class KlineBootCampApp:
 
 		threading.Thread(target=_worker, daemon=True).start()
 
-	def _on_account_combobox_selected(self, _event=None):
+	def _on_account_combobox_selected(self, _value=None):
 		name = self.account_select_var.get()
 		if self.training_tab and self.training_tab.reviewing_previous_round:
 			self.account_select_var.set(self.current_account)

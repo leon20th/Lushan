@@ -149,7 +149,7 @@ class StockListMixin:
 		self._sort_column = key
 		self._sort_reverse = reverse
 
-	def _on_sort_changed(self, _event=None):
+	def _on_sort_changed(self, _value=None):
 		self._apply_sort_to_stock_list()
 		self._draw_stock_list()
 

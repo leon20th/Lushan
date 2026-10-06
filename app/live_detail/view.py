@@ -118,9 +118,9 @@ class LiveDetailView(StockListMixin, ChartPanelMixin):
 		sort_combo = ctk.CTkComboBox(
 			controls_frame, variable=self._sort_var, state="readonly",
 			font=(FONT_FAMILY, 11), width=140,
-			values=["总收益率↓", "总收益率↑", "净值↓", "净值↑", "交易次数↓", "交易次数↑", "π买↓", "π买↑", "π卖↓", "π卖↑", "π持↓", "π持↑", "π观↓", "π观↑", "代码↑"])
+			values=["总收益率↓", "总收益率↑", "净值↓", "净值↑", "交易次数↓", "交易次数↑", "π买↓", "π买↑", "π卖↓", "π卖↑", "π持↓", "π持↑", "π观↓", "π观↑", "代码↑"],
+			command=self._on_sort_changed)
 		sort_combo.pack(side=LEFT)
-		sort_combo.bind("<<ComboboxSelected>>", self._on_sort_changed)
 
 		self._stock_count_var = StringVar(value="")
 		ctk.CTkLabel(
