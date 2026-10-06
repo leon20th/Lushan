@@ -8,7 +8,7 @@ from tkinter import BOTH, LEFT, RIGHT, X, Y, StringVar
 import customtkinter as ctk
 
 from Lushan.ui.theme import CTkColors, FONT_FAMILY, ThemedCanvas, c
-from Lushan.ui.helpers import bind_wheel, wheel_units
+from Lushan.ui.helpers import bind_resize_redraw, bind_wheel, wheel_units
 from AshareData.utils.log_util import get_logger
 from Lushan.app.live.common import (
 	ACTION_DISPLAY, _ADD_ROW_SENTINEL, _normalize_code)
@@ -113,7 +113,7 @@ class LiveTableMixin:
 		self._header_pad = ctk.CTkFrame(
 			header_row, fg_color=CTkColors.TOPBAR_BG, width=0)
 		self._header_pad.pack(side=RIGHT, fill=Y)
-		self._header_canvas.bind("<Configure>", lambda e: self._draw_header())
+		bind_resize_redraw(self._header_canvas, self._draw_header)
 
 		# Data canvas with scrollbar.
 		body = ctk.CTkFrame(container, fg_color=CTkColors.SHELL_BG)
@@ -129,7 +129,7 @@ class LiveTableMixin:
 		self._scrollbar.bind("<Configure>",
 							 lambda e: self._header_pad.configure(width=e.width))
 
-		self._data_canvas.bind("<Configure>", lambda e: self._draw_rows())
+		bind_resize_redraw(self._data_canvas, self._draw_rows)
 		bind_wheel(self._data_canvas, self._on_table_scroll)
 		self._data_canvas.bind("<Button-1>", self._on_table_click)
 		self._data_canvas.bind("<Double-Button-1>", self._on_table_double_click)

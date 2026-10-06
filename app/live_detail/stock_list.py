@@ -10,7 +10,7 @@ from typing import Optional
 from Lushan.ui.theme import CTkColors, FONT_FAMILY, ThemedCanvas, c
 from Lushan.ui.dialogs import show_alert
 from Lushan.ui.stock_picker import open_stock_picker_dialog
-from Lushan.ui.helpers import bind_wheel, wheel_units
+from Lushan.ui.helpers import bind_resize_redraw, bind_wheel, wheel_units
 from AshareData.utils.log_util import get_logger
 
 logger = get_logger("Lushan.live_detail.stock_list")
@@ -37,7 +37,7 @@ class StockListMixin:
 
 		self._stock_canvas.bind("<Button-1>", self._on_stock_click)
 		bind_wheel(self._stock_canvas, self._on_stock_scroll)
-		self._stock_canvas.bind("<Configure>", lambda e: self._draw_stock_list())
+		bind_resize_redraw(self._stock_canvas, self._draw_stock_list)
 
 	def _populate_stock_list(self):
 		stocks = self.store.stock_records(self.model_key)

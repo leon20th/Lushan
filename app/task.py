@@ -12,6 +12,7 @@ import threading
 from tkinter import StringVar
 import customtkinter as ctk
 
+from Lushan.ui.helpers import size_window
 from Lushan.ui.theme import (
 	apply_ctk_theme,
 	configure_matplotlib_fonts,
@@ -26,8 +27,9 @@ class KlineBootCampApp:
 	def __init__(self, root: ctk.CTk):
 		self.root = root
 		self.root.title("庐山")
-		self.root.geometry("1848x1100")
-		self.root.minsize(1680, 980)
+		# 按屏幕实际尺寸收敛（详见 helpers.size_window）：大屏机器上的写死尺寸放到
+		# 小屏 MacBook 上会变成「窗口被裁小、最小尺寸却比屏幕还大」的约束冲突。
+		size_window(self.root, 1848, 1100, min_width=1680, min_height=980)
 		self.root.configure(fg_color=CTkColors.SHELL_BG)
 
 		self.training_tab = None

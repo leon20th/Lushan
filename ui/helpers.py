@@ -114,6 +114,45 @@ def bind_wheel(widget, handler, *, add: str = "+") -> None:
 
 
 # ======================================================================
+# 窗口尺寸 / 重绘节流
+# ======================================================================
+
+def size_window(root, width: int, height: int, *, min_width: int, min_height: int) -> None:
+    """把窗口的初始尺寸与最小尺寸收敛到屏幕以内。
+
+    之前写死 1848x1100 / minsize 1680x980：在大屏机器上没事，换到 1512x982 的
+    MacBook 后窗口被系统裁到屏幕以内，却仍对外宣称最小 1680 宽 ⇒ 每次激活/重排
+    系统都要重新套用一次满足不了的约束（整窗重排重绘，看着像「重新加载」闪一下），
+    而且用户也没法把窗口调窄（实际最小值被钉死在屏幕宽度上）。
+    """
+    screen_w = root.winfo_screenwidth()
+    screen_h = root.winfo_screenheight()
+    root.geometry(f"{min(width, screen_w)}x{min(height, screen_h)}")
+    # 最小尺寸同样不能超过屏幕；超过时退到屏幕的 80%，给用户留出调整余地。
+    root.minsize(min(min_width, screen_w if min_width <= screen_w else int(screen_w * 0.8)),
+                 min(min_height, screen_h if min_height <= screen_h else int(screen_h * 0.8)))
+
+
+def bind_resize_redraw(widget, redraw) -> None:
+    """绑 `<Configure>`，但只在控件尺寸真的变化时才重绘。
+
+    macOS 在窗口激活、重新布局、显示器变化时会补发一批 `<Configure>`，尺寸没变的
+    那些没必要把整页重画一遍（表格/股票列表一页就是几百上千个 canvas item，重画
+    一下就是一次可见的闪烁）。真实尺寸变化、数据变化（各处显式调用 redraw）都不受影响。
+    """
+    state = {"size": None}
+
+    def _on_configure(event):
+        size = (event.width, event.height)
+        if size == state["size"]:
+            return
+        state["size"] = size
+        redraw()
+
+    widget.bind("<Configure>", _on_configure, add="+")
+
+
+# ======================================================================
 # CTk button factories
 # ======================================================================
 
