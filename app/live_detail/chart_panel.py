@@ -81,28 +81,9 @@ class ChartPanelMixin:
 		self.chart_renderer = ChartRenderer(self.figure, self.ax_price, self.ax_volume, self.ax_macd, self.canvas)
 		self.canvas.mpl_connect("button_press_event", self._on_chart_click)
 
-		# Navigation bar.
-		nav_bar = ctk.CTkFrame(chart_card, fg_color=CTkColors.CHART_WRAP_BG, height=32)
+		# Viewport info row (below the chart): view range + how to pan.
+		nav_bar = ctk.CTkFrame(chart_card, fg_color=CTkColors.CHART_WRAP_BG)
 		nav_bar.pack(fill=X, pady=(4, 0))
-		nav_bar.pack_propagate(False)
-
-		self._btn_nav_left = ctk.CTkButton(
-			nav_bar, text="<", fg_color=CTkColors.CARD_ALT_BG, text_color=CTkColors.TEXT,
-			hover_color=CTkColors.CARD_BG,
-			font=(FONT_FAMILY, 12, "bold"), command=lambda: self._pan_chart(-10))
-		self._btn_nav_left.pack(side=LEFT, padx=(0, 4))
-
-		self._btn_nav_right = ctk.CTkButton(
-			nav_bar, text=">", fg_color=CTkColors.CARD_ALT_BG, text_color=CTkColors.TEXT,
-			hover_color=CTkColors.CARD_BG,
-			font=(FONT_FAMILY, 12, "bold"), command=lambda: self._pan_chart(10))
-		self._btn_nav_right.pack(side=LEFT, padx=(0, 4))
-
-		self._btn_nav_end = ctk.CTkButton(
-			nav_bar, text="最新 >|", fg_color=CTkColors.CARD_ALT_BG, text_color=CTkColors.TEXT,
-			hover_color=CTkColors.CARD_BG,
-			font=(FONT_FAMILY, 12, "bold"), command=self._pan_to_end)
-		self._btn_nav_end.pack(side=LEFT, padx=(0, 8))
 
 		self._view_label_var = StringVar(value="")
 		ctk.CTkLabel(
@@ -111,7 +92,7 @@ class ChartPanelMixin:
 			font=(FONT_FAMILY, 9)).pack(side=LEFT)
 
 		ctk.CTkLabel(
-			nav_bar, text="拖拽K线区域可左右滑动 | ←→键步进",
+			nav_bar, text="拖拽 / 滚轮 / 触控板 可左右滑动 | ←→键步进",
 			fg_color=CTkColors.CHART_WRAP_BG, text_color=CTkColors.MUTED,
 			font=(FONT_FAMILY, 9)).pack(side=RIGHT)
 
@@ -314,13 +295,6 @@ class ChartPanelMixin:
 			return
 		total = len(self._full_df)
 		self._view_start = max(0, min(self._view_start + delta, total - self._view_window))
-		self._draw_chart_viewport_fast()
-
-	def _pan_to_end(self):
-		"""Jump to the most recent bars."""
-		if self._full_df is None:
-			return
-		self._view_start = max(0, len(self._full_df) - self._view_window)
 		self._draw_chart_viewport_fast()
 
 	def _update_view_label(self):
