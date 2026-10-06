@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""实盘详情-K线面板 mixin: on-demand loading / viewport / minimap / clicks."""
+"""实盘详情-K线面板 mixin: on-demand loading / viewport / clicks."""
 
 import threading
 from tkinter import BOTH, LEFT, RIGHT, X, StringVar
@@ -11,7 +11,7 @@ import pandas as pd
 from matplotlib.figure import Figure
 
 from Lushan.ui.chart import ChartRenderer
-from Lushan.ui.theme import CHART_THEMES, CTkColors, FONT_FAMILY, ThemedCanvas, ThemedFigureCanvas, c
+from Lushan.ui.theme import CHART_THEMES, CTkColors, FONT_FAMILY, ThemedFigureCanvas
 from Lushan.ui.dialogs import show_limit_reason
 from Lushan.ui.helpers import bind_wheel, wheel_units
 from AshareData.utils.log_util import get_logger
@@ -20,7 +20,7 @@ logger = get_logger("Lushan.live_detail.chart_panel")
 
 
 class ChartPanelMixin:
-	"""右侧K线图表：按需加载、视口平移缩放、minimap、点击事件。"""
+	"""右侧K线图表：按需加载、视口平移缩放、点击事件。"""
 
 	_single_stock_cache: Dict[str, pd.DataFrame] = {}
 
@@ -115,12 +115,6 @@ class ChartPanelMixin:
 			fg_color=CTkColors.CHART_WRAP_BG, text_color=CTkColors.MUTED,
 			font=(FONT_FAMILY, 9)).pack(side=RIGHT)
 
-		# Minimap.
-		self._minimap_canvas = ThemedCanvas(
-			chart_card, theme_key="CARD_BG", height=24)
-		self._minimap_canvas.pack(fill=X, pady=(2, 0))
-		self._minimap_canvas.bind("<Button-1>", self._on_minimap_click)
-
 		# Bind chart interaction events.
 		tk_widget = self.canvas.get_tk_widget()
 		tk_widget.bind("<ButtonPress-1>", self._on_chart_press)
@@ -177,7 +171,7 @@ class ChartPanelMixin:
 
 	def _on_stock_kline_loaded(self, code: str, ohlc_df: Optional[pd.DataFrame], rec: dict):
 		# 异步回调可能晚于视图销毁（如加载中点了“返回”）：控件不在则直接放弃。
-		if not self._minimap_canvas.winfo_exists():
+		if not self.canvas.get_tk_widget().winfo_exists():
 			return
 		# Cache the result.
 		if ohlc_df is not None:
@@ -284,7 +278,6 @@ class ChartPanelMixin:
 			logger.warning("chart draw failed: %s", exc)
 
 		self._update_view_label()
-		self._draw_minimap()
 
 	def _draw_chart_viewport_fast(self):
 		"""Redraw the current viewport in-place for smoother drag/scroll/pan."""
@@ -314,7 +307,6 @@ class ChartPanelMixin:
 			logger.warning("fast chart draw failed: %s", exc)
 
 		self._update_view_label()
-		self._draw_minimap()
 
 	def _pan_chart(self, delta: int):
 		"""Pan the chart by *delta* bars (negative = left/older)."""
@@ -380,65 +372,6 @@ class ChartPanelMixin:
 		bars = wheel_units(event, win_step=5)
 		if bars:
 			self._pan_chart(bars)
-
-	def _draw_minimap(self):
-		"""Draw a small overview bar showing the viewport position."""
-		cv = self._minimap_canvas
-		if not cv.winfo_exists():
-			return
-		cv.delete("all")
-		if self._full_df is None or self._full_df.empty:
-			return
-		cv.update_idletasks()
-		w = cv.winfo_width()
-		if w < 10:
-			return
-		total = len(self._full_df)
-		bar_w = max(1.0, w / total)
-		closes = self._full_df["close"].values
-		c_min, c_max = float(closes.min()), float(closes.max())
-		c_range = c_max - c_min if c_max > c_min else 1.0
-
-		# Draw mini candlestick bars.
-		for i in range(total):
-			row = self._full_df.iloc[i]
-			o, cl = float(row["open"]), float(row["close"])
-			color = c(CTkColors.DANGER) if cl >= o else c(CTkColors.SUCCESS)
-			x0 = i * bar_w
-			y_pct = 1.0 - (cl - c_min) / c_range
-			bar_h = max(1, int(20 * y_pct))
-			cv.create_rectangle(x0, 22 - bar_h, x0 + bar_w, 22, fill=color, outline="")
-
-		# Draw markers on minimap.
-		date_to_idx = {}
-		for i in range(total):
-			date_to_idx[self._full_df.iloc[i]["date"].strftime("%Y-%m-%d")] = i
-		for m in self._full_markers:
-			idx = date_to_idx.get(m["date"])
-			if idx is not None:
-				x = idx * bar_w + bar_w / 2
-				mc = "#ff2b2b" if m["action"] == "buy" else "#2f7bff"
-				cv.create_text(x, 4, text="▲" if m["action"] == "buy" else "▼",
-					fill=mc, font=(FONT_FAMILY, 6), anchor="n")
-
-		# Draw viewport rectangle.
-		vx0 = self._view_start * bar_w
-		vx1 = min((self._view_start + self._view_window) * bar_w, w)
-		cv.create_rectangle(vx0, 0, vx1, 24,
-			outline=c(CTkColors.ACCENT), width=2, fill="")
-
-	def _on_minimap_click(self, event):
-		"""Jump to the clicked position on the minimap."""
-		if self._full_df is None:
-			return
-		c = self._minimap_canvas
-		w = c.winfo_width()
-		if w < 10:
-			return
-		total = len(self._full_df)
-		clicked_idx = int(event.x / w * total)
-		self._view_start = max(0, min(clicked_idx - self._view_window // 2, total - self._view_window))
-		self._draw_chart_viewport()
 
 	def _on_subchart_changed(self, _event=None):
 		self._subchart_metric_key = "turnover" if self._subchart_var.get() == "换手率" else "volume"
