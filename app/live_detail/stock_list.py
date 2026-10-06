@@ -10,6 +10,7 @@ from typing import Optional
 from Lushan.ui.theme import CTkColors, FONT_FAMILY, ThemedCanvas, c
 from Lushan.ui.dialogs import show_alert
 from Lushan.ui.stock_picker import open_stock_picker_dialog
+from Lushan.ui.helpers import bind_wheel, wheel_units
 from AshareData.utils.log_util import get_logger
 
 logger = get_logger("Lushan.live_detail.stock_list")
@@ -35,9 +36,7 @@ class StockListMixin:
 		self._stock_scroll.pack(side=RIGHT, fill=Y)
 
 		self._stock_canvas.bind("<Button-1>", self._on_stock_click)
-		self._stock_canvas.bind("<MouseWheel>", self._on_stock_scroll)
-		self._stock_canvas.bind("<Button-4>", self._on_stock_scroll)
-		self._stock_canvas.bind("<Button-5>", self._on_stock_scroll)
+		bind_wheel(self._stock_canvas, self._on_stock_scroll)
 		self._stock_canvas.bind("<Configure>", lambda e: self._draw_stock_list())
 
 	def _populate_stock_list(self):
@@ -285,23 +284,21 @@ class StockListMixin:
 		target_top = max(0, min(target_top, total_h - canvas_h))
 		self._stock_canvas.yview_moveto(target_top / max(1, total_h))
 
-	def _on_stock_scroll(self, event):
-		# Shift+滚轮 = 横向滑动（面板收窄时可见右侧内容）。
-		if event.state & 0x0001:
-			if event.num == 4 or (hasattr(event, "delta") and event.delta > 0):
-				self._stock_canvas.xview_scroll(-3, "units")
-			else:
-				self._stock_canvas.xview_scroll(3, "units")
+	def _on_stock_scroll(self, event, horizontal: bool = False):
+		units = wheel_units(event, win_step=3)
+		if units == 0:
+			return
+		# Shift+滚轮 / macOS 双指横扫 = 横向滑动（面板收窄时可见右侧内容）。
+		if horizontal or (event.state & 0x0001):
+			self._stock_canvas.xview_scroll(units, "units")
 			return
 		top, bottom = self._stock_canvas.yview()
-		if event.num == 4 or (hasattr(event, "delta") and event.delta > 0):
+		if units < 0:
 			if top <= 0.0:
 				return
-			self._stock_canvas.yview_scroll(-3, "units")
-		else:
-			if bottom >= 1.0:
-				return
-			self._stock_canvas.yview_scroll(3, "units")
+		elif bottom >= 1.0:
+			return
+		self._stock_canvas.yview_scroll(units, "units")
 		self._stock_canvas.after_idle(self._draw_stock_list)
 
 	def _open_stock_filter(self):

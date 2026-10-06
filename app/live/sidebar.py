@@ -11,6 +11,7 @@ from Lushan.ui.theme import CTkColors, FONT_FAMILY, ThemedCanvas, get_current_co
 from Lushan.ui.dialogs import (
 	show_alert)
 from Lushan.ui.stock_picker import open_stock_picker_dialog
+from Lushan.ui.helpers import bind_wheel, wheel_units
 from AshareData.utils.log_util import get_logger
 from Lushan.app.live.common import (
 	_normalize_code)
@@ -113,7 +114,7 @@ class LiveSidebarMixin:
 		Only scrolls when canvas content overflows its visible height."""
 		canvas = self._cat_canvas
 
-		def _on_scroll(event):
+		def _on_scroll(event, horizontal: bool = False):
 			bbox = canvas.bbox("all")
 			if bbox is None:
 				return
@@ -121,21 +122,20 @@ class LiveSidebarMixin:
 			canvas_h = canvas.winfo_height()
 			if content_h <= canvas_h:
 				return
+			units = wheel_units(event)
+			if units == 0:
+				return
 			# Block scroll at boundaries.
 			top, bottom = canvas.yview()
-			if event.num == 4 or (hasattr(event, "delta") and event.delta > 0):
+			if units < 0:
 				if top <= 0.0:
 					return  # already at the top
-				canvas.yview_scroll(-3, "units")
-			else:
-				if bottom >= 1.0:
-					return  # already at the bottom
-				canvas.yview_scroll(3, "units")
+			elif bottom >= 1.0:
+				return      # already at the bottom
+			canvas.yview_scroll(units, "units")
 
 		def _bind(w):
-			w.bind("<MouseWheel>", _on_scroll, add="+")
-			w.bind("<Button-4>", _on_scroll, add="+")
-			w.bind("<Button-5>", _on_scroll, add="+")
+			bind_wheel(w, _on_scroll)
 			for ch in w.winfo_children():
 				_bind(ch)
 

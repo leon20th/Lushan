@@ -28,7 +28,7 @@ from Lushan.ui.theme import (
 	current_chart_theme_key,
 	c)
 from Lushan.ui.helpers import (
-	sync_pnl_color)
+	sync_pnl_color, wheel_bindings, wheel_units)
 from Lushan.data.round_data import limit_state
 
 from Lushan.app.training.chart_view import ChartViewMixin
@@ -234,21 +234,15 @@ class TrainingTab(RoundFlowMixin, MachineFlowMixin, TrainingDialogsMixin, ChartV
 
 	def _bind_left_panel_wheel(self, left_canvas: tk.Canvas, left_panel: tk.Frame):
 		def _wheel_scroll(event):
+			units = wheel_units(event)
+			if units == 0:
+				return
 			top, bottom = left_canvas.yview()
-			if hasattr(event, "delta") and event.delta:
-				if event.delta > 0 and top <= 0.0:
-					return
-				if event.delta < 0 and bottom >= 1.0:
-					return
-				left_canvas.yview_scroll(int(-event.delta / 120), "units")
-			elif getattr(event, "num", None) == 4:
-				if top <= 0.0:
-					return
-				left_canvas.yview_scroll(-1, "units")
-			elif getattr(event, "num", None) == 5:
-				if bottom >= 1.0:
-					return
-				left_canvas.yview_scroll(1, "units")
+			if units < 0 and top <= 0.0:
+				return
+			if units > 0 and bottom >= 1.0:
+				return
+			left_canvas.yview_scroll(units, "units")
 
 		def _event_in_left_panel(widget):
 			while widget is not None:
@@ -257,12 +251,12 @@ class TrainingTab(RoundFlowMixin, MachineFlowMixin, TrainingDialogsMixin, ChartV
 				widget = getattr(widget, "master", None)
 			return False
 
-		def _guard(event):
+		def _guard(event, horizontal: bool = False):
 			if _event_in_left_panel(event.widget):
 				_wheel_scroll(event)
 
-		for wheel_event in ("<MouseWheel>", "<Button-4>", "<Button-5>"):
-			self.app.root.bind_all(wheel_event, _guard, add="+")
+		for wheel_event, callback in wheel_bindings(_guard):
+			self.app.root.bind_all(wheel_event, callback, add="+")
 
 	def _build_pnl_hero_banner(self, parent: tk.Widget):
 		"""Hero banner at top of sidebar showing total P&L prominently."""

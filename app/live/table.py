@@ -8,6 +8,7 @@ from tkinter import BOTH, LEFT, RIGHT, X, Y, StringVar
 import customtkinter as ctk
 
 from Lushan.ui.theme import CTkColors, FONT_FAMILY, ThemedCanvas, c
+from Lushan.ui.helpers import bind_wheel, wheel_units
 from AshareData.utils.log_util import get_logger
 from Lushan.app.live.common import (
 	ACTION_DISPLAY, _ADD_ROW_SENTINEL, _normalize_code)
@@ -129,9 +130,7 @@ class LiveTableMixin:
 							 lambda e: self._header_pad.configure(width=e.width))
 
 		self._data_canvas.bind("<Configure>", lambda e: self._draw_rows())
-		self._data_canvas.bind("<MouseWheel>", self._on_table_scroll)
-		self._data_canvas.bind("<Button-4>", self._on_table_scroll)
-		self._data_canvas.bind("<Button-5>", self._on_table_scroll)
+		bind_wheel(self._data_canvas, self._on_table_scroll)
 		self._data_canvas.bind("<Button-1>", self._on_table_click)
 		self._data_canvas.bind("<Double-Button-1>", self._on_table_double_click)
 		self._data_canvas.bind("<Button-3>", self._on_table_right_click)
@@ -450,25 +449,23 @@ class LiveTableMixin:
 		self._data_canvas.yview(*args)
 		self._data_canvas.after_idle(self._draw_rows)
 
-	def _on_table_scroll(self, event):
-		# Shift+滚轮 = 横向滑动（表头与数据同步；上=左、下=右）。
-		if event.state & 0x0001:
-			if event.num == 4 or (hasattr(event, "delta") and event.delta > 0):
-				self._data_canvas.xview_scroll(-3, "units")
-			else:
-				self._data_canvas.xview_scroll(3, "units")
+	def _on_table_scroll(self, event, horizontal: bool = False):
+		units = wheel_units(event, win_step=3)
+		if units == 0:
+			return
+		# Shift+滚轮 / macOS 双指横扫 = 横向滑动（表头与数据同步；上=左、下=右）。
+		if horizontal or (event.state & 0x0001):
+			self._data_canvas.xview_scroll(units, "units")
 			self._header_canvas.xview_moveto(
 				self._data_canvas.canvasx(0) / max(1, sum(self._col_widths)))
 			return
 		top, bottom = self._data_canvas.yview()
-		if event.num == 4 or (hasattr(event, "delta") and event.delta > 0):
+		if units < 0:
 			if top <= 0.0:
 				return  # already at the top
-			self._data_canvas.yview_scroll(-3, "units")
-		else:
-			if bottom >= 1.0:
-				return  # already at the bottom
-			self._data_canvas.yview_scroll(3, "units")
+		elif bottom >= 1.0:
+			return      # already at the bottom
+		self._data_canvas.yview_scroll(units, "units")
 		# Redraw visible rows after scroll (virtual scrolling).
 		self._data_canvas.after_idle(self._draw_rows)
 

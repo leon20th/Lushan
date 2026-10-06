@@ -13,6 +13,7 @@ from matplotlib.figure import Figure
 from Lushan.ui.chart import ChartRenderer
 from Lushan.ui.theme import CHART_THEMES, CTkColors, FONT_FAMILY, ThemedCanvas, ThemedFigureCanvas, c
 from Lushan.ui.dialogs import show_limit_reason
+from Lushan.ui.helpers import bind_wheel, wheel_units
 from AshareData.utils.log_util import get_logger
 
 logger = get_logger("Lushan.live_detail.chart_panel")
@@ -125,9 +126,7 @@ class ChartPanelMixin:
 		tk_widget.bind("<ButtonPress-1>", self._on_chart_press)
 		tk_widget.bind("<B1-Motion>", self._on_chart_drag)
 		tk_widget.bind("<ButtonRelease-1>", self._on_chart_release)
-		tk_widget.bind("<MouseWheel>", self._on_chart_scroll)
-		tk_widget.bind("<Button-4>", self._on_chart_scroll)
-		tk_widget.bind("<Button-5>", self._on_chart_scroll)
+		bind_wheel(tk_widget, self._on_chart_scroll)
 		tk_widget.bind("<Left>", lambda e: self._pan_chart(-3))
 		tk_widget.bind("<Right>", lambda e: self._pan_chart(3))
 		tk_widget.bind("<Shift-Left>", lambda e: self._pan_chart(-20))
@@ -375,13 +374,12 @@ class ChartPanelMixin:
 	def _on_chart_release(self, event):
 		self._drag_start_x = None
 
-	def _on_chart_scroll(self, event):
+	def _on_chart_scroll(self, event, horizontal: bool = False):
 		if self._full_df is None:
 			return
-		if event.num == 4 or (hasattr(event, "delta") and event.delta > 0):
-			self._pan_chart(-5)
-		else:
-			self._pan_chart(5)
+		bars = wheel_units(event, win_step=5)
+		if bars:
+			self._pan_chart(bars)
 
 	def _draw_minimap(self):
 		"""Draw a small overview bar showing the viewport position."""

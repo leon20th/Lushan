@@ -2,10 +2,115 @@
 # -*- coding: utf-8 -*-
 """Small reusable CTk helper widgets/functions."""
 
+import sys
+from functools import partial
 from tkinter import BOTH, LEFT, X, Y, StringVar
+from types import SimpleNamespace
+
 import customtkinter as ctk
 
 from Lushan.ui.theme import CTkColors, FONT_FAMILY, get_current_colors, register_theme_callback
+
+IS_MAC = sys.platform == "darwin"
+
+
+# ======================================================================
+# 滚轮 / 触控板（跨平台归一）
+# ======================================================================
+#
+# 三类输入（依据本机 Tk 9.1 的源码 macosx/tkMacOSXMouseEvent.c 与 lib/tk9.1/*.tcl）：
+#   * 鼠标滚轮：<MouseWheel>，一格 %D=±120（Tk 8.6 的 macOS 只有 ±1 级）；
+#     横向滚轮走 <Shift-MouseWheel> —— Tk 的修饰符是**精确匹配**，按住 Shift 时
+#     <MouseWheel> 不会被触发，所以横滚必须单独绑一个序列。
+#   * 高精度触控板（macOS / Windows）：Tk 9 **不再发 <MouseWheel>，改发
+#     <TouchpadScroll>**：X/Y 两个 16 位像素增量打包进同一个 %D（X 高 16 位、
+#     Y 低 16 位、补码），一次手势约 60Hz 连续发。Tk core 自己的 widget 对这批
+#     事件也是「每 5 个只处理 1 个」，这里沿用同样的节流。
+#   * X11：<Button-4>/<Button-5>，没有 delta。
+#
+# wheel_bindings() 把三类输入统一成「单轴滚轮事件 + 轴标记」交给同一个
+# handler(event, horizontal)，handler 内部用 wheel_units() 换算 Tk 的 scroll units。
+
+_TOUCHPAD_SKIP = 5   # Tk core 同款节流：约 60Hz → 约 12Hz
+
+
+def _sign16(value: int) -> int:
+    """16 位补码 → 有符号整数。"""
+    return value - 0x10000 if value >= 0x8000 else value
+
+
+def touchpad_deltas(event) -> tuple:
+    """解出 <TouchpadScroll> 打包的 (x, y) 像素增量（正 = 向上/向左，同滚轮 %D 语义）。"""
+    packed = (getattr(event, "delta", 0) or 0) & 0xFFFFFFFF
+    return _sign16(packed >> 16), _sign16(packed & 0xFFFF)
+
+
+def wheel_units(event, *, win_step: int = 3, mac_max: int = 3) -> int:
+    """把「单轴滚轮/触控板」事件换算成 Tk 的 scroll units（负=向上/向左）。
+
+    直接传给 `canvas.yview_scroll(...)` / `xview_scroll(...)`。
+    """
+    num = getattr(event, "num", None)
+    if num in (4, 5):                      # X11：没有 delta，只有按钮号
+        return -win_step if num == 4 else win_step
+    delta = getattr(event, "delta", 0) or 0
+    if not delta:
+        return 0
+    if IS_MAC and abs(int(delta)) < 120:
+        # Tk 8.6 的 macOS：鼠标一格与触控板的每个事件都只有 ±1 级小整数。
+        # `int(delta/120)` 在这里恒为 0（培训页左栏就是这样完全不滚）；
+        # 固定「每事件 3 units」又会一飞到底 ⇒ 按幅度取 1~3。
+        step = max(1, min(abs(int(delta)), mac_max))
+    else:                                  # 一格 = ±120（Tk 9 的 macOS / Windows）
+        step = (int(abs(delta) / 120) or 1) * win_step
+    return -step if delta > 0 else step
+
+
+def _as_wheel_event(event, delta: int):
+    """把一个轴的触控板增量伪装成单轴滚轮事件，复用现有的 handler。"""
+    return SimpleNamespace(
+        delta=delta, num=None, state=getattr(event, "state", 0),
+        x=getattr(event, "x", 0), y=getattr(event, "y", 0),
+        widget=getattr(event, "widget", None), serial=getattr(event, "serial", 0))
+
+
+class _TouchpadScrollDispatcher:
+    """<TouchpadScroll> → 单轴滚轮事件（一个事件里可能 x/y 两轴都有值）。"""
+
+    def __init__(self, handler) -> None:
+        self._handler = handler
+        self._count = 0
+
+    def __call__(self, event) -> None:
+        # 60Hz 的像素级事件全处理会淹掉重绘（K 线图尤其明显），Tk core 也是每 5 个取 1 个。
+        if self._count % _TOUCHPAD_SKIP == 0:
+            dx, dy = touchpad_deltas(event)
+            for delta, horizontal in ((dy, False), (dx, True)):
+                if delta:
+                    self._handler(_as_wheel_event(event, delta), horizontal=horizontal)
+        self._count += 1
+
+
+def wheel_bindings(handler) -> list:
+    """返回 [(事件序列, 回调)]：滚轮 / 横滚 / X11 / 触控板 全部归一。
+
+    handler 形如 `handler(event, horizontal: bool = False)`，不必再猜 state 位。
+    """
+    touchpad = _TouchpadScrollDispatcher(handler)
+    return [
+        ("<MouseWheel>", partial(handler, horizontal=False)),
+        ("<Shift-MouseWheel>", partial(handler, horizontal=True)),
+        ("<Button-4>", partial(handler, horizontal=False)),
+        ("<Button-5>", partial(handler, horizontal=False)),
+        ("<TouchpadScroll>", touchpad),
+        ("<Shift-TouchpadScroll>", touchpad),
+    ]
+
+
+def bind_wheel(widget, handler, *, add: str = "+") -> None:
+    """把 wheel_bindings() 的全部序列绑到 widget 上。"""
+    for sequence, callback in wheel_bindings(handler):
+        widget.bind(sequence, callback, add=add)
 
 
 # ======================================================================
