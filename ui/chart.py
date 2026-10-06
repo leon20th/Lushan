@@ -532,8 +532,7 @@ class ChartRenderer:
 			)
 
 		def _update(artist):
-			artist.set_position((idx, y))
-			artist.xy = (idx, y)
+			self._move_annotation(artist, idx, y)
 
 		self._ensure_annotation(self.ax_price, self._overlay_annotations, key, _create, _update)
 
@@ -593,17 +592,38 @@ class ChartRenderer:
 		)
 
 		last_color = up_color if closes[-1] >= opens[-1] else down_color
-		self.ax_price.annotate(
-			f"{closes[-1]:.2f}",
-			xy=(x[-1], closes[-1]),
-			xytext=(10, 0),
-			textcoords="offset points",
-			color=theme["price_box_text"],
-			fontsize=10,
-			va="center",
-			ha="left",
-			bbox=dict(boxstyle="round,pad=0.18", fc=last_color, ec=last_color, alpha=0.95),
+		self._ensure_annotation(
+			self.ax_price,
+			self._overlay_annotations,
+			"last_price",
+			lambda: self.ax_price.annotate(
+				f"{closes[-1]:.2f}",
+				xy=(x[-1], closes[-1]),
+				xytext=(10, 0),
+				textcoords="offset points",
+				color=theme["price_box_text"],
+				fontsize=10,
+				va="center",
+				ha="left",
+				bbox=dict(boxstyle="round,pad=0.18", fc=last_color, ec=last_color, alpha=0.95),
+			),
+			lambda artist: self._update_last_price_label(artist, x[-1], closes[-1], last_color),
 		)
+
+	def _move_annotation(self, artist, x: float, y: float):
+		"""把标注挪到新的数据坐标——只改锚点 `.xy`。
+
+		带 `xytext` + `textcoords="offset points"` 的 Annotation，文本位置是
+		「锚点 + 偏移」在绘制时算出来的，自身坐标保存的就是那个偏移量；用
+		`set_position()` 写数据坐标会把标签甩到画布外（表现出来就是 B/S 文字消失）。
+		"""
+		artist.xy = (x, y)
+
+	def _update_last_price_label(self, artist, x: float, close: float, color: str):
+		artist.xy = (x, close)
+		artist.set_text(f"{close:.2f}")
+		artist.get_bbox_patch().set_facecolor(color)
+		artist.get_bbox_patch().set_edgecolor(color)
 
 	# ---------- Subchart (volume or turnover) ----------
 	def _draw_subchart(self, x, vols, turnover_series, candle_colors, theme: dict, metric_key: str):
@@ -750,6 +770,7 @@ class ChartRenderer:
 	def _update_live_markers(self, df_vis, x, highs, lows, closes, markers: list[dict]):
 		"""Draw generic buy/sell markers from a list of {date, action} dicts."""
 		if not markers:
+			self._hide_stale_live_markers(set())
 			return
 		date_to_x = {}
 		for i in range(len(df_vis)):
@@ -769,6 +790,7 @@ class ChartRenderer:
 				return low - pad * 1.6
 			return high + pad * 1.6
 
+		drawn_keys = set()
 		for marker in markers:
 			date_str = str(marker.get("date", ""))[:10]
 			action = str(marker.get("action", "")).lower()
@@ -777,12 +799,17 @@ class ChartRenderer:
 			idx = date_to_x.get(date_str)
 			if idx is None:
 				continue
+			# key 用「动作+日期」而不是切片下标：平移后同一个标记仍复用同一个 artist，
+			# 只更新坐标。用下标做 key 会在每次平移时新建 artist、把旧的留在原位置
+			# （表现就是 B/S 点不跟着 K 线滑动）。
+			key = f"live_{action}_{date_str}"
+			drawn_keys.add(key)
 			if action == "buy":
 				y = _marker_y(idx, "buy")
 				self._ensure_scatter(
 					self.ax_price,
 					self._overlay_scatter,
-					f"live_{idx}_buy",
+					key,
 					lambda ix=idx, iy=y: self.ax_price.scatter(
 						ix, iy, s=100, marker="^", c="#ff2b2b", edgecolors="#ff2b2b", zorder=8
 					),
@@ -791,7 +818,7 @@ class ChartRenderer:
 				self._ensure_annotation(
 					self.ax_price,
 					self._overlay_annotations,
-					f"live_{idx}_buy_label",
+					f"{key}_label",
 					lambda ix=idx, iy=y: self.ax_price.annotate(
 						"B",
 						xy=(ix, iy),
@@ -804,14 +831,14 @@ class ChartRenderer:
 						va="center",
 						zorder=8,
 					),
-					lambda artist, ix=idx, iy=y: artist.set_position((ix, iy)),
+					lambda artist, ix=idx, iy=y: self._move_annotation(artist, ix, iy),
 				)
 			else:
 				y = _marker_y(idx, "sell")
 				self._ensure_scatter(
 					self.ax_price,
 					self._overlay_scatter,
-					f"live_{idx}_sell",
+					key,
 					lambda ix=idx, iy=y: self.ax_price.scatter(
 						ix, iy, s=100, marker="v", c="#2f7bff", edgecolors="#2f7bff", zorder=8
 					),
@@ -820,7 +847,7 @@ class ChartRenderer:
 				self._ensure_annotation(
 					self.ax_price,
 					self._overlay_annotations,
-					f"live_{idx}_sell_label",
+					f"{key}_label",
 					lambda ix=idx, iy=y: self.ax_price.annotate(
 						"S",
 						xy=(ix, iy),
@@ -833,5 +860,15 @@ class ChartRenderer:
 						va="center",
 						zorder=8,
 					),
-					lambda artist, ix=idx, iy=y: artist.set_position((ix, iy)),
+					lambda artist, ix=idx, iy=y: self._move_annotation(artist, ix, iy),
 				)
+		self._hide_stale_live_markers(drawn_keys)
+
+	def _hide_stale_live_markers(self, drawn_keys: set):
+		"""平移出视野的 B/S 标记只隐藏、不删除（下次滑回来可复用，免得每次重建）。"""
+		for key, artist in self._overlay_scatter.items():
+			if key.startswith("live_") and key not in drawn_keys:
+				artist.set_visible(False)
+		for key, artist in self._overlay_annotations.items():
+			if key.startswith("live_") and key.rsplit("_label", 1)[0] not in drawn_keys:
+				artist.set_visible(False)
