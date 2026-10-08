@@ -4,7 +4,7 @@
 
 import sys
 from functools import partial
-from tkinter import BOTH, LEFT, X, Y, StringVar
+from tkinter import BOTH, LEFT, X, Y, StringVar, TkVersion
 from types import SimpleNamespace
 
 import customtkinter as ctk
@@ -12,6 +12,9 @@ import customtkinter as ctk
 from Lushan.ui.theme import CTkColors, FONT_FAMILY, get_current_colors, register_theme_callback
 
 IS_MAC = sys.platform == "darwin"
+# <TouchpadScroll> 事件类型只在 Tk 9 存在；Tk 8.6（Linux/X11 常见）绑定会抛
+# TclError: bad event type or keysym "TouchpadScroll" ⇒ 按版本裁剪掉这两条序列。
+HAS_TOUCHPAD_SCROLL = TkVersion >= 9
 
 
 # ======================================================================
@@ -97,14 +100,15 @@ def wheel_bindings(handler) -> list:
     handler 形如 `handler(event, horizontal: bool = False)`，不必再猜 state 位。
     """
     touchpad = _TouchpadScrollDispatcher(handler)
-    return [
+    bindings = [
         ("<MouseWheel>", partial(handler, horizontal=False)),
         ("<Shift-MouseWheel>", partial(handler, horizontal=True)),
         ("<Button-4>", partial(handler, horizontal=False)),
         ("<Button-5>", partial(handler, horizontal=False)),
-        ("<TouchpadScroll>", touchpad),
-        ("<Shift-TouchpadScroll>", touchpad),
     ]
+    if HAS_TOUCHPAD_SCROLL:   # Tk 8.6 没有 <TouchpadScroll>，绑定会抛 TclError
+        bindings += [("<TouchpadScroll>", touchpad), ("<Shift-TouchpadScroll>", touchpad)]
+    return bindings
 
 
 def bind_wheel(widget, handler, *, add: str = "+") -> None:
