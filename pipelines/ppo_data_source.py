@@ -221,10 +221,10 @@ def load_single_stock_kline(
 
 
 def list_data_files(data_dir: Optional[str] = None) -> List[str]:
-	"""全部可选 code（parquet 文件名，目录级信息）。"""
-	dir_ = data_dir or DATA_DIR
+	"""全部可选 code（分页 npy 子目录名，目录级信息）。"""
+	from AshareData.datautils.dataloaders.feature_build.model_ready import KLINE_NPY_DIR
 	try:
-		return sorted(os.path.splitext(f)[0] for f in os.listdir(dir_)
-					  if f.endswith(".parquet"))
+		return sorted(d for d in os.listdir(KLINE_NPY_DIR)
+					  if os.path.isdir(os.path.join(KLINE_NPY_DIR, d)))
 	except OSError:
 		return []

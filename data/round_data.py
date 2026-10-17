@@ -214,11 +214,12 @@ class RoundDataProvider:
 
 	# ---------- Internals ----------
 	def _list_data_files(self) -> list:
-		data_dir = Path(self.config.data_dir)
-		files = sorted(data_dir.glob("*.parquet"))
+		from AshareData.datautils.dataloaders.feature_build.model_ready import KLINE_NPY_DIR
+		data_dir = Path(KLINE_NPY_DIR)
+		files = sorted(p.name for p in data_dir.glob("*") if p.is_dir())
 		if not files:
 			raise FileNotFoundError(f"未找到数据文件: {data_dir}")
-		return [f.stem for f in files]
+		return files
 
 	@staticmethod
 	def _build_round_df_from_loader(batch) -> pd.DataFrame:
