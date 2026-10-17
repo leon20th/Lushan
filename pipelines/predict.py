@@ -91,7 +91,8 @@ class InferenceConfig:
 		# auto：有 NVIDIA 用 cuda，Apple Silicon 用 mps（M5 实测前向与 CPU 逐位一致、约 2×），否则 cpu
 		self.device: str = pick_device()
 		if self.has_cuda:
-			vram_gb = torch.cuda.get_device_properties(0).total_memory / (1024 ** 3)
+			dev_idx = torch.device(self.device).index or 0
+			vram_gb = torch.cuda.get_device_properties(dev_idx).total_memory / (1024 ** 3)
 			# Conservative batch sizes — attention layers scale quadratically.
 			if vram_gb >= 24:
 				self.batch_size: int = 256
