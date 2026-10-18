@@ -20,7 +20,7 @@ import pandas as pd
 from AshareData.paths import BUILT_DATA_DIR
 
 
-UPDOWN_PARQUET = f"{BUILT_DATA_DIR}/updown_limit.parquet"
+UPDOWN_PARQUET = f"{BUILT_DATA_DIR}/misc/updown_limit.parquet"
 
 _REASON_SPLIT_RE = re.compile(r"\s*(?:\+|；|;|\|\|)\s*")
 

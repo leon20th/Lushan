@@ -23,10 +23,10 @@ import pandas as pd
 
 from AshareData.paths import BUILT_DATA_DIR
 
-KPL_EVENTS_PARQUET = f"{BUILT_DATA_DIR}/kpl_events.parquet"
-KPL_MEMBERS_PARQUET = f"{BUILT_DATA_DIR}/kpl_theme_members.parquet"
-KPL_ENTITIES_PARQUET = f"{BUILT_DATA_DIR}/kpl_theme_entities.parquet"
-KPL_ALIASES_PARQUET = f"{BUILT_DATA_DIR}/kpl_theme_aliases.parquet"
+KPL_EVENTS_PARQUET = f"{BUILT_DATA_DIR}/misc/kpl_events.parquet"
+KPL_MEMBERS_PARQUET = f"{BUILT_DATA_DIR}/misc/kpl_theme_members.parquet"
+KPL_ENTITIES_PARQUET = f"{BUILT_DATA_DIR}/misc/kpl_theme_entities.parquet"
+KPL_ALIASES_PARQUET = f"{BUILT_DATA_DIR}/misc/kpl_theme_aliases.parquet"
 
 _EMPTY_TOKENS = {"", "无", "nan", "None"}
 
