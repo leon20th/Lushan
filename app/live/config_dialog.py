@@ -14,6 +14,7 @@ import customtkinter as ctk
 
 from Lushan.data.live_config import (
     DEFAULT_VISIBLE_SERIES, default_profile, training_profile)
+from Lushan.ui.search_combo import SearchComboBox
 from Lushan.ui.theme import CTkColors, FONT_FAMILY
 from Lushan.ui.dialogs import (
     ask_yes_no, create_styled_dialog, finalize_styled_dialog, show_alert)
@@ -23,6 +24,8 @@ logger = get_logger("Lushan.live.config_dialog")
 
 MODE_LABELS = {"perstock": "单票资金（每票独立账户）", "portfolio": "资金池（共享现金+名额）"}
 LABEL_TO_MODE = {v: k for k, v in MODE_LABELS.items()}
+
+VIS_PAGE_SIZE = 12   # 系列可见性勾选名单每页个数（4 行 × 3 列）
 
 
 def open_live_config_dialog(parent, live_config, all_series, on_saved=None, store=None,
@@ -52,15 +55,63 @@ def open_live_config_dialog(parent, live_config, all_series, on_saved=None, stor
     grid.pack(fill=X, padx=12, pady=(0, 10))
     visible_now = set(live_config.visible_series())
     vis_vars = {}
-    for i, s in enumerate(all_series):
-        var = BooleanVar(value=s in visible_now)
-        vis_vars[s] = var
-        ctk.CTkCheckBox(grid, text=s, variable=var, font=(FONT_FAMILY, 12),
-                        fg_color=CTkColors.BTN_PRIMARY_BG,
-                        hover_color=CTkColors.BTN_PRIMARY_HOVER,
-                        text_color=CTkColors.TEXT,
-                        checkbox_width=18, checkbox_height=18) \
-            .grid(row=i // 3, column=i % 3, sticky="w", padx=8, pady=4)
+    for s in all_series:
+        vis_vars[s] = BooleanVar(value=s in visible_now)
+    check_widgets = {}
+    for s in all_series:
+        check_widgets[s] = ctk.CTkCheckBox(
+            grid, text=s, variable=vis_vars[s], font=(FONT_FAMILY, 12),
+            fg_color=CTkColors.BTN_PRIMARY_BG,
+            hover_color=CTkColors.BTN_PRIMARY_HOVER,
+            text_color=CTkColors.TEXT,
+            checkbox_width=18, checkbox_height=18)
+
+    # 名单过长 → 分页展示（每页 VIS_PAGE_SIZE 个），避免撑爆对话框高度。
+    vis_page = 0
+    vis_pages = max(1, (len(all_series) + VIS_PAGE_SIZE - 1) // VIS_PAGE_SIZE)
+    page_var = StringVar()
+
+    def _update_vis_nav():
+        prev_btn.configure(state="normal" if vis_page > 0 else "disabled")
+        next_btn.configure(state="normal" if vis_page < vis_pages - 1 else "disabled")
+
+    def _render_vis_page():
+        for cb in check_widgets.values():
+            cb.grid_forget()
+        page = all_series[vis_page * VIS_PAGE_SIZE:(vis_page + 1) * VIS_PAGE_SIZE]
+        for i, s in enumerate(page):
+            check_widgets[s].grid(row=i // 3, column=i % 3, sticky="w", padx=8, pady=4)
+        page_var.set(f"第 {vis_page + 1}/{vis_pages} 页 · 共 {len(all_series)} 个系列")
+        _update_vis_nav()
+
+    def _vis_prev():
+        nonlocal vis_page
+        if vis_page > 0:
+            vis_page -= 1
+            _render_vis_page()
+
+    def _vis_next():
+        nonlocal vis_page
+        if vis_page < vis_pages - 1:
+            vis_page += 1
+            _render_vis_page()
+
+    nav = ctk.CTkFrame(vis_box, fg_color=CTkColors.CARD_ALT_BG)
+    nav.pack(fill=X, padx=12, pady=(0, 8))
+    prev_btn = ctk.CTkButton(nav, text="‹ 上一页", width=76, height=26, corner_radius=6,
+                             font=(FONT_FAMILY, 11, "bold"),
+                             fg_color=CTkColors.CARD_BG, text_color=CTkColors.TEXT,
+                             hover_color=CTkColors.BORDER_SOFT, command=_vis_prev)
+    prev_btn.pack(side="left")
+    next_btn = ctk.CTkButton(nav, text="下一页 ›", width=76, height=26, corner_radius=6,
+                             font=(FONT_FAMILY, 11, "bold"),
+                             fg_color=CTkColors.CARD_BG, text_color=CTkColors.TEXT,
+                             hover_color=CTkColors.BORDER_SOFT, command=_vis_next)
+    next_btn.pack(side="left", padx=(8, 0))
+    ctk.CTkLabel(nav, textvariable=page_var, fg_color=CTkColors.CARD_ALT_BG,
+                 text_color=CTkColors.MUTED, font=(FONT_FAMILY, 11)) \
+        .pack(side="left", padx=12)
+    _render_vis_page()
 
     # ---- 实盘口径 ----
     prof_box = ctk.CTkFrame(card, fg_color=CTkColors.CARD_ALT_BG, corner_radius=8)
@@ -94,8 +145,17 @@ def open_live_config_dialog(parent, live_config, all_series, on_saved=None, stor
             prof["sizing_mode"] = "cash_over_rem"
         return prof
 
-    def _load_profile(_value=None):
+    def _current_series():
+        # 可搜索下拉框允许自由输入 → 非法文本回退到合法系列。
         s = series_var.get()
+        if s not in all_series:
+            s = next((x for x in [current_series, *DEFAULT_VISIBLE_SERIES] if x in all_series),
+                     all_series[0] if all_series else "")
+            series_var.set(s)
+        return s
+
+    def _load_profile(_value=None):
+        s = _current_series()
         p = draft.get(s) or live_config.profile(s)
         mode_var.set(MODE_LABELS.get(p.get("mode", "perstock"), MODE_LABELS["perstock"]))
         n_var.set(str(int(p.get("n_slots") or 8)))
@@ -110,7 +170,7 @@ def open_live_config_dialog(parent, live_config, all_series, on_saved=None, stor
                          else "disabled")
 
     def _apply():
-        s = series_var.get()
+        s = _current_series()
         prof = _current_ui_profile()
         if prof is None:
             show_alert(dialog, "输入错误", "名额 / 费率必须是数字。", level="warn")
@@ -124,7 +184,7 @@ def open_live_config_dialog(parent, live_config, all_series, on_saved=None, stor
                            f"费 {prof['fee_buy_bps']:g}/{prof['fee_sell_bps']:g}bps")
 
     def _reset():
-        s = series_var.get()
+        s = _current_series()
         p = training_profile(s) or default_profile(s)
         draft[s] = p
         _load_profile()
@@ -171,8 +231,8 @@ def open_live_config_dialog(parent, live_config, all_series, on_saved=None, stor
     row1.pack(fill=X, padx=12, pady=(0, 6))
     ctk.CTkLabel(row1, text="系列", fg_color=CTkColors.CARD_ALT_BG,
                  text_color=CTkColors.MUTED, font=(FONT_FAMILY, 11)).pack(side="left")
-    ctk.CTkComboBox(row1, variable=series_var, values=all_series, state="readonly",
-                    font=(FONT_FAMILY, 12, "bold"), width=110, command=_load_profile) \
+    SearchComboBox(row1, values=all_series, textvariable=series_var, command=_load_profile,
+                   width=180, max_candidates=8, font=(FONT_FAMILY, 12, "bold")) \
         .pack(side="left", padx=(6, 16))
     ctk.CTkLabel(row1, text="口径", fg_color=CTkColors.CARD_ALT_BG,
                  text_color=CTkColors.MUTED, font=(FONT_FAMILY, 11)).pack(side="left")
