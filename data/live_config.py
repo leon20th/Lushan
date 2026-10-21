@@ -71,36 +71,48 @@ def default_profile(series: str) -> dict:
     return base
 
 
-def _load_ckpt_params(model_dir: Path) -> Optional[dict]:
-    """模型目录的配方：params.json 优先；缺失时从 ckpt 内嵌的 params 键提取。
+_PARAMS_CACHE: Dict[tuple, dict] = {}
 
-    （新机器只拉了仓库、没有 /data 模型目录时，配方只能从基线档案的 ckpt 里拿。）
+
+def _load_ckpt_params(model_dir: Path) -> Optional[dict]:
+    """模型目录的配方：**ckpt 内嵌 params 优先**（权重才是权威），缺失才回落 params.json。
+
+    ckpt 里的 params 与权重是同一时刻写下的；params.json 可能是后来手改/复制错的，
+    所以以 ckpt 为准。按 (路径, mtime, size) 缓存，避免每次取口径都重载几十 MB。
+    新机器只拉了仓库、没有 /data 模型目录时，配方从基线档案的 ckpt 里拿。
     """
+    candidates = [model_dir / "best.pt", *sorted(model_dir.glob("*.pt"))]
+    ckpt = next((p for p in candidates if p.exists()), None)
+    if ckpt is not None:
+        st = ckpt.stat()
+        key = (str(ckpt), st.st_mtime_ns, st.st_size)
+        if key in _PARAMS_CACHE:
+            return _PARAMS_CACHE[key] or None
+        try:
+            import torch
+
+            ck = torch.load(str(ckpt), map_location="cpu", weights_only=False, mmap=True)
+            params = dict(ck.get("params") or {})
+            _PARAMS_CACHE[key] = params
+            if params:
+                return params
+        except Exception:
+            pass
     pj = model_dir / "params.json"
     if pj.exists():
         try:
             return json.loads(pj.read_text(encoding="utf-8"))
         except Exception:
             return None
-    candidates = [model_dir / "best.pt", *sorted(model_dir.glob("*.pt"))]
-    ckpt = next((p for p in candidates if p.exists()), None)
-    if ckpt is None:
-        return None
-    try:
-        import torch
-
-        ck = torch.load(str(ckpt), map_location="cpu", weights_only=False, mmap=True)
-        return dict(ck.get("params") or {}) or None
-    except Exception:
-        return None
+    return None
 
 
 def training_profile(series: str) -> Optional[dict]:
     """系列模型配方 → 实盘口径；模型缺失/无配方时返回 None。
 
-    来源优先级：扫描目录（/data models，params.json 或 ckpt 内嵌）→ 基线档案
-    （baseline_models 冻结副本，ckpt 内嵌 params）。新机器只有仓库档案时也能拿到
-    训练口径（否则会静默回落 0 费）。
+    来源优先级：扫描目录（/data models）→ 基线档案（baseline_models 冻结副本）；
+    单个目录内 **ckpt 内嵌 params 优先**，缺 ckpt 才用 params.json。新机器只有
+    仓库档案时也能拿到训练口径（否则会静默回落 0 费）。
     规则：port_select_slots 非空 ⇒ 资金池（N=首个名额），否则单票资金；
     费用取 params 的 fee_buy_bps/fee_sell_bps（缺省 0）；sizing_mode 原样带出。
     """
