@@ -41,20 +41,20 @@ def open_live_config_dialog(parent, live_config, all_series, on_saved=None, stor
                  text_color=CTkColors.TEXT, font=(FONT_FAMILY, 16, "bold")) \
         .pack(anchor="w", padx=24, pady=(18, 2))
     ctk.CTkLabel(card,
-                 text="「目前」= models 扫描目录发现；「基线」= baseline_models 档案（冻结副本）。"
+                 text="「全部」= models 扫描目录发现；「基线」= baseline_models 档案（冻结副本）。"
                       "勾选系列后实盘页可选，实盘口径决定「更新实盘」的执行与记账方式。",
                  fg_color=CTkColors.CARD_BG, text_color=CTkColors.MUTED,
                  font=(FONT_FAMILY, 11)).pack(anchor="w", padx=24, pady=(0, 6))
 
-    # ---- 模型来源 tab（目前 / 基线）----
-    pools = {"目前": list(all_series), "基线": list(baseline_series or [])}
-    src_state = {"cur": "目前"}
+    # ---- 模型来源 tab（全部 / 基线）----
+    pools = {"全部": list(all_series), "基线": list(baseline_series or [])}
+    src_state = {"cur": "全部"}
 
     def _pool() -> list:
         return pools[src_state["cur"]]
 
     src_seg = ctk.CTkSegmentedButton(
-        card, values=["目前", "基线"],
+        card, values=["全部", "基线"],
         font=(FONT_FAMILY, 11, "bold"), height=28,
         selected_color=CTkColors.ACCENT_ALT,
         selected_hover_color=CTkColors.ACCENT_ALT_HOVER,
@@ -62,7 +62,7 @@ def open_live_config_dialog(parent, live_config, all_series, on_saved=None, stor
         unselected_hover_color=CTkColors.CARD_BG,
         corner_radius=8)
     src_seg.pack(anchor="w", padx=24, pady=(0, 10))
-    src_seg.set("目前")
+    src_seg.set("全部")
 
     # ---- 系列可见性 ----
     vis_box = ctk.CTkFrame(card, fg_color=CTkColors.CARD_ALT_BG, corner_radius=8)
@@ -220,7 +220,7 @@ def open_live_config_dialog(parent, live_config, all_series, on_saved=None, stor
 
     def _save():
         # 勾选合并两个来源池（切到另一 tab 再保存时，另一池的既有勾选不得被覆盖）。
-        checked = [s for s in pools["目前"] + pools["基线"]
+        checked = [s for s in pools["全部"] + pools["基线"]
                    if s in vis_vars and vis_vars[s].get()]
         if not checked:
             show_alert(dialog, "至少保留一个系列", "请至少勾选一个系列。", level="warn")

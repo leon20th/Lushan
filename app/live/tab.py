@@ -62,7 +62,7 @@ class LiveTab(LiveSidebarMixin, LiveTableMixin, LiveFiltersMixin, LiveTableMenuM
 		self._watchlist = self.data.get_watchlist_store()
 		self.live_config = self.data.get_live_config()
 		self._cat_buttons: Dict[str, dict] = {}  # cat_id -> {frame, label, del_btn}
-		self._model_source: str = "目前"  # 模型来源 tab：「目前」=扫描目录 /「基线」=baseline_models
+		self._model_source: str = "全部"  # 模型来源 tab：「全部」=扫描目录 /「基线」=baseline_models
 		self._build_ui()
 		# Task runner（菜单化工具栏后无按钮锚点；进度走状态栏 + 终端面板）。
 		self._market_runner = TaskRunner(
@@ -79,9 +79,9 @@ class LiveTab(LiveSidebarMixin, LiveTableMixin, LiveFiltersMixin, LiveTableMenuM
 		toolbar.pack(side=TOP, fill=X, pady=(8, 6))
 		toolbar.pack_propagate(False)
 
-		# 模型来源切换：「目前」= models/ 扫描目录 ·「基线」= baseline_models 档案。
+		# 模型来源切换：「全部」= models/ 扫描目录 ·「基线」= baseline_models 档案。
 		self.source_seg = ctk.CTkSegmentedButton(
-			toolbar, values=["目前", "基线"],
+			toolbar, values=["全部", "基线"],
 			font=(FONT_FAMILY, 11, "bold"), height=30,
 			selected_color=CTkColors.ACCENT_ALT,
 			selected_hover_color=CTkColors.ACCENT_ALT_HOVER,
@@ -89,7 +89,7 @@ class LiveTab(LiveSidebarMixin, LiveTableMixin, LiveFiltersMixin, LiveTableMenuM
 			unselected_hover_color=CTkColors.CARD_BG,
 			corner_radius=8, command=self._on_source_changed)
 		self.source_seg.pack(side=LEFT, padx=(16, 6))
-		self.source_seg.set("目前")
+		self.source_seg.set("全部")
 
 		ctk.CTkLabel(
 			toolbar, text="系列", fg_color=CTkColors.TOPBAR_BG,
