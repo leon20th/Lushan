@@ -89,6 +89,7 @@ class LiveTab(LiveSidebarMixin, LiveTableMixin, LiveFiltersMixin, LiveTableMenuM
 			unselected_color=CTkColors.CARD_ALT_BG,
 			unselected_hover_color=CTkColors.CARD_BG,
 			text_color=CTkColors.TEXT,
+			border_width=0, bg_color=CTkColors.TOPBAR_BG,
 			corner_radius=8, command=self._on_source_changed)
 		self.source_seg.pack(side=LEFT, padx=(16, 6))
 		self.source_seg.set(self._model_source)
@@ -232,7 +233,7 @@ class LiveTab(LiveSidebarMixin, LiveTableMixin, LiveFiltersMixin, LiveTableMenuM
 	def _refresh_version_list(self):
 		series = self.series_var.get()
 		try:
-			versions = available_machine_versions(series) if series and series != "(无)" else ["best"]
+			versions = available_machine_versions(series, self._model_source) if series and series != "(无)" else ["best"]
 		except Exception:
 			versions = ["best"]
 		self.version_combo.configure(values=versions)
@@ -248,10 +249,10 @@ class LiveTab(LiveSidebarMixin, LiveTableMixin, LiveFiltersMixin, LiveTableMenuM
 		self._current_model_key = self._selected_model_key()
 
 	def _source_keys(self) -> list[str]:
-		"""当前来源 tab 的完整模型 key 列表。"""
+		"""当前来源 tab 的完整模型 key 列表（与档案同键合并，两 tab 名称一致不重复）。"""
 		if self._model_source == "基线":
 			return available_machine_baseline_keys()
-		return available_machine_scanned_keys()
+		return available_machine_model_keys()
 
 	def _on_source_changed(self, value: str):
 		"""切换模型来源 tab：记住选择、重置系列/版本并重载默认模型。"""

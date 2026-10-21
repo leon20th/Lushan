@@ -57,9 +57,9 @@ def available_machine_single_stock_keys() -> list[str]:
 	return single_stock_model_keys()
 
 
-def available_machine_versions(model_key: str) -> list[str]:
-	"""模型可用版本（best/latest/epN）。"""
-	return available_ppo_model_versions(model_key)
+def available_machine_versions(model_key: str, source: str = "全部") -> list[str]:
+	"""模型可用版本（best/latest/epN）；source=「基线」时取档案内 ckpt。"""
+	return available_ppo_model_versions(model_key, "baseline" if source == "基线" else "scanned")
 
 
 def default_machine_model_key() -> str:
@@ -226,11 +226,11 @@ class MachineAssistant:
 	def _ensure_predictor(self):
 		return self.get_predictor(self._model_key, self.device)
 
-	def get_predictor(self, model_key: str, device: str = "cpu"):
-		"""Return a cached predictor for (model_key, device), creating if needed."""
+	def get_predictor(self, model_key: str, device: str = "cpu", source: str = "scanned"):
+		"""Return a cached predictor for (model_key, device, source), creating if needed."""
 		# 也可能来自持久化的 old 键（历史 round）→ 与本机可用集求交，避免「旧键就崩」
 		norm_key = resolve_machine_model_key(model_key)
-		cache_key = (norm_key, device)
+		cache_key = (norm_key, device, source)
 		predictor = self._predictors.get(cache_key)
 		if predictor is not None:
 			return predictor
@@ -238,7 +238,7 @@ class MachineAssistant:
 		from RegimeFramework.regime_models.regime_denoise_notrade_multitask_conformer_macd.predict_ppo_general import (
 			PredictPPOGeneral,
 		)
-		predictor = PredictPPOGeneral(model_key=norm_key, device=device)
+		predictor = PredictPPOGeneral(model_key=norm_key, device=device, source=source)
 		self._predictors[cache_key] = predictor
 		return predictor
 
@@ -296,12 +296,15 @@ class MachineAssistant:
 
 	def rollout_range(self, start_date: str, end_date: str, carries: Optional[dict] = None,
 					  model_key: Optional[str] = None, cancel_event=None, on_day=None,
-					  fee_buy_bps: float = 0.0, fee_sell_bps: float = 0.0) -> dict:
+					  fee_buy_bps: float = 0.0, fee_sell_bps: float = 0.0,
+					  source: str = "scanned") -> dict:
 		"""实盘增量 rollout：一次回放 [start_date, end_date]（trainer eval 内核）。
 
 		数据/决策均在后端 predict_ppo.LoaderPPO.rollout 内完成（复用 _eval_days）；
-		返回 {code: {ops, final, summary}}。fee_* 为单票资金口径的双边费用（bps，缺省 0）。"""
-		predictor = self.get_predictor(model_key or self._model_key, self.inference_config.device)
+		返回 {code: {ops, final, summary}}。fee_* 为单票资金口径的双边费用（bps，缺省 0）。
+		source=baseline 时从基线档案缓存目录加载（只读 baseline_models）。"""
+		predictor = self.get_predictor(model_key or self._model_key, self.inference_config.device,
+									  source=source)
 		if not hasattr(predictor, "rollout"):
 			raise RuntimeError("当前后端不支持 rollout（需 loader 线 predict_ppo.LoaderPPO）")
 		return predictor.rollout(start_date, end_date, carries=carries,
@@ -311,9 +314,11 @@ class MachineAssistant:
 	def rollout_portfolio(self, start_date: str, end_date: str, n_slots: int = 8,
 					  fee_buy_bps: float = 2.5, fee_sell_bps: float = 12.5,
 					  sizing_mode: str = "cash_over_rem", initial_book=None,
-					  model_key: Optional[str] = None, cancel_event=None, on_day=None) -> dict:
+					  model_key: Optional[str] = None, cancel_event=None, on_day=None,
+					  source: str = "scanned") -> dict:
 		"""组合口径回放（loader 线 LoaderPPO.rollout_portfolio；trainer 同一账本）。"""
-		predictor = self.get_predictor(model_key or self._model_key, self.inference_config.device)
+		predictor = self.get_predictor(model_key or self._model_key, self.inference_config.device,
+									  source=source)
 		if not hasattr(predictor, "rollout_portfolio"):
 			raise RuntimeError("当前后端不支持组合回放（需 loader 线 predict_ppo.LoaderPPO）")
 		return predictor.rollout_portfolio(start_date, end_date, n_slots=n_slots,
@@ -365,7 +370,8 @@ def compute_last_trade_return(ops: list, history: list, final_position: int, fin
 def run_live_prediction(machine, store, data, model_key: str, start_date: str, end_date: str,
 					cancel_event: Optional[threading.Event] = None,
 					progress_queue: Optional[queue.Queue] = None,
-					fee_buy_bps: float = 0.0, fee_sell_bps: float = 0.0) -> tuple:
+						fee_buy_bps: float = 0.0, fee_sell_bps: float = 0.0,
+						source: str = "scanned") -> tuple:
 	"""Run PPO prediction for the date range [start_date, end_date].
 
 	carry_state is derived from history at the trading day *before*
@@ -450,7 +456,7 @@ def run_live_prediction(machine, store, data, model_key: str, start_date: str, e
 	results = machine.rollout_range(
 		start_date=start_date, end_date=end_date, carries=carries,
 		model_key=model_key, cancel_event=cancel_event, on_day=_on_day,
-		fee_buy_bps=fee_buy_bps, fee_sell_bps=fee_sell_bps)
+		fee_buy_bps=fee_buy_bps, fee_sell_bps=fee_sell_bps, source=source)
 	if not results:
 		raise RuntimeError(
 			f"截止 {end_date} 无可用股票数据（数据最新日期可能早于该日），请先更新行情数据")
@@ -714,7 +720,8 @@ def run_live_prediction_portfolio(machine, store, data, model_key: str,
 								  fee_sell_bps: float = 12.5,
 								  sizing_mode: str = "cash_over_rem",
 								  cancel_event: Optional[threading.Event] = None,
-								  progress_queue: Optional[queue.Queue] = None):
+								  progress_queue: Optional[queue.Queue] = None,
+				  source: str = "scanned"):
 	"""组合口径实盘回放（run_eval_portfolio 同一账本）→ (records, seq_len, extra_meta)。
 
 	承接：上轮末账本快照（meta["book_end"]，按 model_key 隔离）在 start 晚于
@@ -772,6 +779,7 @@ def run_live_prediction_portfolio(machine, store, data, model_key: str,
 		fee_sell_bps=float(fee_sell_bps), sizing_mode=str(sizing_mode),
 		initial_book=initial_book,
 		model_key=model_key, cancel_event=cancel_event,
+		source=source,
 		on_day=(lambda done, total: progress_queue.put(
 			("status", f"组合回放 {done}/{total}"))))
 	ledger = result.get("ledger") or {}

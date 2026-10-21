@@ -152,7 +152,9 @@ class LivePredictMixin:
 
 		try:
 			dev = self.app.machine.inference_config.device
-			self.app.machine.get_predictor(model_key, device=dev)
+			# 基线 tab → 从 baseline_models 档案加载（不读 /data）
+			model_source = "baseline" if self._model_source == "基线" else "scanned"
+			self.app.machine.get_predictor(model_key, device=dev, source=model_source)
 		except Exception as exc:
 			self._reset_prediction_state()
 			self._term_write(f"[ERROR] 模型加载失败: {exc}", "fail")
@@ -174,6 +176,7 @@ class LivePredictMixin:
 
 		def _worker():
 			try:
+				model_source = "baseline" if self._model_source == "基线" else "scanned"
 				if is_portfolio:
 					records, sl, extra = run_live_prediction_portfolio(
 						self.app.machine, self.store, self.data,
@@ -183,7 +186,8 @@ class LivePredictMixin:
 						fee_sell_bps=float(profile.get("fee_sell_bps") or 0.0),
 						sizing_mode=str(profile.get("sizing_mode") or "cash_over_rem"),
 						cancel_event=cancel_event,
-						progress_queue=progress_queue)
+						progress_queue=progress_queue,
+						source=model_source)
 				else:
 					records, sl = run_live_prediction(
 						self.app.machine, self.store, self.data,
@@ -191,7 +195,8 @@ class LivePredictMixin:
 						cancel_event=cancel_event,
 						progress_queue=progress_queue,
 						fee_buy_bps=float(profile.get("fee_buy_bps") or 0.0),
-						fee_sell_bps=float(profile.get("fee_sell_bps") or 0.0))
+						fee_sell_bps=float(profile.get("fee_sell_bps") or 0.0),
+						source=model_source)
 					extra = None
 				# 任务终态必须完备：done / cancelled / error 恰好到达其一（缺失⇔ UI 卡死）。
 				if cancel_event.is_set():

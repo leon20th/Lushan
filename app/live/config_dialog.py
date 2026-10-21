@@ -61,6 +61,7 @@ def open_live_config_dialog(parent, live_config, all_series, on_saved=None, stor
         unselected_color=CTkColors.CARD_ALT_BG,
         unselected_hover_color=CTkColors.CARD_BG,
         text_color=CTkColors.TEXT,
+        border_width=0, bg_color=CTkColors.CARD_BG,
         corner_radius=8)
     src_seg.pack(anchor="w", padx=24, pady=(0, 10))
     src_seg.set("全部")
@@ -90,6 +91,7 @@ def open_live_config_dialog(parent, live_config, all_series, on_saved=None, stor
                 fg_color=CTkColors.BTN_PRIMARY_BG,
                 hover_color=CTkColors.BTN_PRIMARY_HOVER,
                 text_color=CTkColors.TEXT,
+                checkmark_color=CTkColors.TEXT,
                 checkbox_width=18, checkbox_height=18)
 
     _rebuild_pool()
