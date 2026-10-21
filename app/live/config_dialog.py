@@ -29,8 +29,9 @@ VIS_PAGE_SIZE = 12   # 系列可见性勾选名单每页个数（4 行 × 3 列�
 
 
 def open_live_config_dialog(parent, live_config, all_series, on_saved=None, store=None,
-                            current_series=None):
-    """打开详细配置面板。all_series=注册表内全部系列；on_saved=保存后回调；
+                            current_series=None, baseline_series=None):
+    """打开详细配置面板。all_series=扫描目录（models/）系列；baseline_series=基线档案
+    （baseline_models/）系列（两个 tab 分开展示，勾选合并保存）；on_saved=保存后回调；
     store=LiveTradingStore（保存时若口径变更，提示清空该系列历史实盘记录）；
     current_series=实盘页当前选中的系列（面板默认选中它并载入其在用口径）。"""
     # 高度传小值：真实高度在 finalize 时按内容需求高自适应（fit 取 max(内容高, 此值)）。
@@ -40,10 +41,28 @@ def open_live_config_dialog(parent, live_config, all_series, on_saved=None, stor
                  text_color=CTkColors.TEXT, font=(FONT_FAMILY, 16, "bold")) \
         .pack(anchor="w", padx=24, pady=(18, 2))
     ctk.CTkLabel(card,
-                 text="默认仅显示 g13dual10f；勾选其他系列后实盘页可选。"
-                      "实盘口径决定「更新实盘」的执行与记账方式。",
+                 text="「目前」= models 扫描目录发现；「基线」= baseline_models 档案（冻结副本）。"
+                      "勾选系列后实盘页可选，实盘口径决定「更新实盘」的执行与记账方式。",
                  fg_color=CTkColors.CARD_BG, text_color=CTkColors.MUTED,
-                 font=(FONT_FAMILY, 11)).pack(anchor="w", padx=24, pady=(0, 10))
+                 font=(FONT_FAMILY, 11)).pack(anchor="w", padx=24, pady=(0, 6))
+
+    # ---- 模型来源 tab（目前 / 基线）----
+    pools = {"目前": list(all_series), "基线": list(baseline_series or [])}
+    src_state = {"cur": "目前"}
+
+    def _pool() -> list:
+        return pools[src_state["cur"]]
+
+    src_seg = ctk.CTkSegmentedButton(
+        card, values=["目前", "基线"],
+        font=(FONT_FAMILY, 11, "bold"), height=28,
+        selected_color=CTkColors.ACCENT_ALT,
+        selected_hover_color=CTkColors.ACCENT_ALT_HOVER,
+        unselected_color=CTkColors.CARD_ALT_BG,
+        unselected_hover_color=CTkColors.CARD_BG,
+        corner_radius=8)
+    src_seg.pack(anchor="w", padx=24, pady=(0, 10))
+    src_seg.set("目前")
 
     # ---- 系列可见性 ----
     vis_box = ctk.CTkFrame(card, fg_color=CTkColors.CARD_ALT_BG, corner_radius=8)
@@ -53,18 +72,26 @@ def open_live_config_dialog(parent, live_config, all_series, on_saved=None, stor
         .pack(anchor="w", padx=12, pady=(8, 2))
     grid = ctk.CTkFrame(vis_box, fg_color=CTkColors.CARD_ALT_BG)
     grid.pack(fill=X, padx=12, pady=(0, 10))
-    visible_now = set(live_config.visible_series())
-    vis_vars = {}
-    for s in all_series:
-        vis_vars[s] = BooleanVar(value=s in visible_now)
-    check_widgets = {}
-    for s in all_series:
-        check_widgets[s] = ctk.CTkCheckBox(
-            grid, text=s, variable=vis_vars[s], font=(FONT_FAMILY, 12),
-            fg_color=CTkColors.BTN_PRIMARY_BG,
-            hover_color=CTkColors.BTN_PRIMARY_HOVER,
-            text_color=CTkColors.TEXT,
-            checkbox_width=18, checkbox_height=18)
+    vis_vars: dict = {}
+    check_widgets: dict = {}
+
+    def _rebuild_pool():
+        """按当前来源重建勾选框（分页滚动复用同一批 widget）。"""
+        for cb in check_widgets.values():
+            cb.destroy()
+        check_widgets.clear()
+        vis_vars.clear()
+        visible_now = set(live_config.visible_series())
+        for s in _pool():
+            vis_vars[s] = BooleanVar(value=s in visible_now)
+            check_widgets[s] = ctk.CTkCheckBox(
+                grid, text=s, variable=vis_vars[s], font=(FONT_FAMILY, 12),
+                fg_color=CTkColors.BTN_PRIMARY_BG,
+                hover_color=CTkColors.BTN_PRIMARY_HOVER,
+                text_color=CTkColors.TEXT,
+                checkbox_width=18, checkbox_height=18)
+
+    _rebuild_pool()
 
     # 名单过长 → 分页展示（每页 VIS_PAGE_SIZE 个），避免撑爆对话框高度。
     vis_page = 0
@@ -78,10 +105,10 @@ def open_live_config_dialog(parent, live_config, all_series, on_saved=None, stor
     def _render_vis_page():
         for cb in check_widgets.values():
             cb.grid_forget()
-        page = all_series[vis_page * VIS_PAGE_SIZE:(vis_page + 1) * VIS_PAGE_SIZE]
+        page = _pool()[vis_page * VIS_PAGE_SIZE:(vis_page + 1) * VIS_PAGE_SIZE]
         for i, s in enumerate(page):
             check_widgets[s].grid(row=i // 3, column=i % 3, sticky="w", padx=8, pady=4)
-        page_var.set(f"第 {vis_page + 1}/{vis_pages} 页 · 共 {len(all_series)} 个系列")
+        page_var.set(f"第 {vis_page + 1}/{vis_pages} 页 · 共 {len(_pool())} 个系列")
         _update_vis_nav()
 
     def _vis_prev():
@@ -148,9 +175,9 @@ def open_live_config_dialog(parent, live_config, all_series, on_saved=None, stor
     def _current_series():
         # 可搜索下拉框允许自由输入 → 非法文本回退到合法系列。
         s = series_var.get()
-        if s not in all_series:
-            s = next((x for x in [current_series, *DEFAULT_VISIBLE_SERIES] if x in all_series),
-                     all_series[0] if all_series else "")
+        if s not in _pool():
+            s = next((x for x in [current_series, *DEFAULT_VISIBLE_SERIES] if x in _pool()),
+                     _pool()[0] if _pool() else "")
             series_var.set(s)
         return s
 
@@ -192,7 +219,9 @@ def open_live_config_dialog(parent, live_config, all_series, on_saved=None, stor
         status_var.set(f"已恢复到{src}：{s}")
 
     def _save():
-        checked = [s for s in all_series if vis_vars[s].get()]
+        # 勾选合并两个来源池（切到另一 tab 再保存时，另一池的既有勾选不得被覆盖）。
+        checked = [s for s in pools["目前"] + pools["基线"]
+                   if s in vis_vars and vis_vars[s].get()]
         if not checked:
             show_alert(dialog, "至少保留一个系列", "请至少勾选一个系列。", level="warn")
             return
@@ -231,9 +260,28 @@ def open_live_config_dialog(parent, live_config, all_series, on_saved=None, stor
     row1.pack(fill=X, padx=12, pady=(0, 6))
     ctk.CTkLabel(row1, text="系列", fg_color=CTkColors.CARD_ALT_BG,
                  text_color=CTkColors.MUTED, font=(FONT_FAMILY, 11)).pack(side="left")
-    SearchComboBox(row1, values=all_series, textvariable=series_var, command=_load_profile,
-                   width=180, max_candidates=8, font=(FONT_FAMILY, 12, "bold")) \
-        .pack(side="left", padx=(6, 16))
+    series_search = SearchComboBox(row1, values=all_series, textvariable=series_var,
+                                   command=_load_profile, width=180, max_candidates=8,
+                                   font=(FONT_FAMILY, 12, "bold"))
+    series_search.pack(side="left", padx=(6, 16))
+
+    def _switch_source(value: str):
+        """切换模型来源 tab：重建勾选池/分页，回落系列并重载口径。"""
+        if value == src_state["cur"]:
+            return
+        src_state["cur"] = value
+        nonlocal vis_page, vis_pages
+        vis_page = 0
+        vis_pages = max(1, (len(_pool()) + VIS_PAGE_SIZE - 1) // VIS_PAGE_SIZE)
+        _rebuild_pool()
+        _render_vis_page()
+        series_search.set_values(_pool())
+        s = series_var.get()
+        if s not in _pool():
+            series_var.set(_pool()[0] if _pool() else "")
+        _load_profile()
+
+    src_seg.configure(command=_switch_source)
     ctk.CTkLabel(row1, text="口径", fg_color=CTkColors.CARD_ALT_BG,
                  text_color=CTkColors.MUTED, font=(FONT_FAMILY, 11)).pack(side="left")
     ctk.CTkComboBox(row1, variable=mode_var, values=list(MODE_LABELS.values()),

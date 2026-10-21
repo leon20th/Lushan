@@ -25,7 +25,8 @@ from Lushan.app.live.table import LiveTableMixin
 from Lushan.app.live.table_menu import LiveTableMenuMixin
 from Lushan.app.live.terminal import LiveTerminalMixin
 from Lushan.pipelines.predict import (
-	available_machine_model_keys, available_machine_versions)
+	available_machine_model_keys, available_machine_versions,
+	available_machine_baseline_keys, available_machine_scanned_keys)
 
 logger = get_logger("Lushan.live.tab")
 
@@ -61,6 +62,7 @@ class LiveTab(LiveSidebarMixin, LiveTableMixin, LiveFiltersMixin, LiveTableMenuM
 		self._watchlist = self.data.get_watchlist_store()
 		self.live_config = self.data.get_live_config()
 		self._cat_buttons: Dict[str, dict] = {}  # cat_id -> {frame, label, del_btn}
+		self._model_source: str = "目前"  # 模型来源 tab：「目前」=扫描目录 /「基线」=baseline_models
 		self._build_ui()
 		# Task runner（菜单化工具栏后无按钮锚点；进度走状态栏 + 终端面板）。
 		self._market_runner = TaskRunner(
@@ -76,6 +78,18 @@ class LiveTab(LiveSidebarMixin, LiveTableMixin, LiveFiltersMixin, LiveTableMenuM
 		toolbar = ctk.CTkFrame(self.parent, fg_color=CTkColors.TOPBAR_BG, height=52)
 		toolbar.pack(side=TOP, fill=X, pady=(8, 6))
 		toolbar.pack_propagate(False)
+
+		# 模型来源切换：「目前」= models/ 扫描目录 ·「基线」= baseline_models 档案。
+		self.source_seg = ctk.CTkSegmentedButton(
+			toolbar, values=["目前", "基线"],
+			font=(FONT_FAMILY, 11, "bold"), height=30,
+			selected_color=CTkColors.ACCENT_ALT,
+			selected_hover_color=CTkColors.ACCENT_ALT_HOVER,
+			unselected_color=CTkColors.CARD_ALT_BG,
+			unselected_hover_color=CTkColors.CARD_BG,
+			corner_radius=8, command=self._on_source_changed)
+		self.source_seg.pack(side=LEFT, padx=(16, 6))
+		self.source_seg.set("目前")
 
 		ctk.CTkLabel(
 			toolbar, text="系列", fg_color=CTkColors.TOPBAR_BG,
@@ -187,12 +201,12 @@ class LiveTab(LiveSidebarMixin, LiveTableMixin, LiveFiltersMixin, LiveTableMenuM
 		self._refresh_stats_strip()
 
 	def _refresh_model_list(self):
-		"""刷新系列/版本下拉框（系列=配置可见列表∩注册表；版本=目录内 best/latest/epN）。
+		"""刷新系列/版本下拉框（系列=配置可见列表∩当前来源注册表；版本=目录内 best/latest/epN）。
 
 		默认优先恢复最近一次选择的系列:版本（刷新/切换/重开均生效），
 		其次机器账号绑定版本，最后可见列表首项 + best。
 		"""
-		registered = sorted({key.partition(":")[0] for key in available_machine_model_keys()})
+		registered = sorted({key.partition(":")[0] for key in self._source_keys()})
 		visible = [s for s in self.live_config.visible_series() if s in registered]
 		if not visible:
 			visible = registered[:1] or ["(无)"]
@@ -229,6 +243,21 @@ class LiveTab(LiveSidebarMixin, LiveTableMixin, LiveFiltersMixin, LiveTableMenuM
 			else:
 				self.version_var.set("best" if "best" in versions else versions[0])
 		self._current_model_key = self._selected_model_key()
+
+	def _source_keys(self) -> list[str]:
+		"""当前来源 tab 的完整模型 key 列表。"""
+		if self._model_source == "基线":
+			return available_machine_baseline_keys()
+		return available_machine_scanned_keys()
+
+	def _on_source_changed(self, value: str):
+		"""切换模型来源 tab：重置系列/版本并重载默认模型。"""
+		if value == self._model_source:
+			return
+		self._model_source = value
+		self.series_var.set("")
+		self.version_var.set("")
+		self._load_default_model()
 
 	def _persist_model_selection(self):
 		"""记住当前系列:版本（落盘）；下次刷新/重开默认恢复。"""
@@ -293,7 +322,9 @@ class LiveTab(LiveSidebarMixin, LiveTableMixin, LiveFiltersMixin, LiveTableMenuM
 		from Lushan.app.live.config_dialog import (
 			open_live_config_dialog)
 		all_series = sorted({key.partition(":")[0] for key in available_machine_model_keys()})
+		baseline_series = sorted({key.partition(":")[0] for key in available_machine_baseline_keys()})
 		open_live_config_dialog(self.app.root, self.live_config, all_series,
+								baseline_series=baseline_series,
 								on_saved=self._on_live_config_saved,
 								store=self.store,
 								current_series=self.series_var.get())

@@ -23,8 +23,10 @@ from typing import Any, Dict, Optional
 
 from RegimeFramework.regime_models.regime_denoise_notrade_multitask_conformer_macd.predict_ppo_general import (
 	DEFAULT_PPO_MODEL_KEY,
+	available_baseline_model_keys,
 	available_ppo_model_keys,
 	available_ppo_model_versions,
+	available_scanned_model_keys,
 	normalize_ppo_model_key,
 	ppo_model_label,
 	single_stock_model_keys,
@@ -38,6 +40,16 @@ logger = get_logger("Lushan.pipelines.predict")
 
 def available_machine_model_keys() -> list[str]:
 	return available_ppo_model_keys()
+
+
+def available_machine_baseline_keys() -> list[str]:
+	"""baseline_models 档案中的 PPO 臂（实盘工具栏「基线」源）。"""
+	return available_baseline_model_keys()
+
+
+def available_machine_scanned_keys() -> list[str]:
+	"""models/ 目录扫描发现的模型（实盘工具栏「目前」源）。"""
+	return available_scanned_model_keys()
 
 
 def available_machine_single_stock_keys() -> list[str]:

@@ -84,6 +84,11 @@ class SearchComboBox(ctk.CTkFrame):
             self._syncing = False
         self._close()
 
+    def set_values(self, values):
+        """运行时替换候选集（如「详细配置」的模型来源 tab 切换）。"""
+        self._values = list(values or [])
+        self._close()
+
     # ==================================================================
     # 候选过滤（精确 > 前缀 > 包含，组内保持原顺序）
     # ==================================================================
