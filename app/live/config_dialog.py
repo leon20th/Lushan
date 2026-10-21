@@ -25,7 +25,7 @@ logger = get_logger("Lushan.live.config_dialog")
 MODE_LABELS = {"perstock": "单票资金（每票独立账户）", "portfolio": "资金池（共享现金+名额）"}
 LABEL_TO_MODE = {v: k for k, v in MODE_LABELS.items()}
 
-VIS_PAGE_SIZE = 12   # 系列可见性勾选名单每页个数（4 行 × 3 列）
+VIS_PAGE_SIZE = 12   # 系列可见性勾选名单每页个数（6 行 × 2 列；档案名很长，3 列会溢出窗口）
 
 
 def open_live_config_dialog(parent, live_config, all_series, on_saved=None, store=None,
@@ -35,7 +35,7 @@ def open_live_config_dialog(parent, live_config, all_series, on_saved=None, stor
     store=LiveTradingStore（保存时若口径变更，提示清空该系列历史实盘记录）；
     current_series=实盘页当前选中的系列（面板默认选中它并载入其在用口径）。"""
     # 高度传小值：真实高度在 finalize 时按内容需求高自适应（fit 取 max(内容高, 此值)）。
-    dialog, card = create_styled_dialog(parent, title="实盘详细配置", width=680, height=300)
+    dialog, card = create_styled_dialog(parent, title="实盘详细配置", width=820, height=300)
 
     ctk.CTkLabel(card, text="实盘详细配置", fg_color=CTkColors.CARD_BG,
                  text_color=CTkColors.TEXT, font=(FONT_FAMILY, 16, "bold")) \
@@ -108,7 +108,7 @@ def open_live_config_dialog(parent, live_config, all_series, on_saved=None, stor
             cb.grid_forget()
         page = _pool()[vis_page * VIS_PAGE_SIZE:(vis_page + 1) * VIS_PAGE_SIZE]
         for i, s in enumerate(page):
-            check_widgets[s].grid(row=i // 3, column=i % 3, sticky="w", padx=8, pady=4)
+            check_widgets[s].grid(row=i // 2, column=i % 2, sticky="w", padx=8, pady=4)
         page_var.set(f"第 {vis_page + 1}/{vis_pages} 页 · 共 {len(_pool())} 个系列")
         _update_vis_nav()
 
@@ -337,6 +337,6 @@ def open_live_config_dialog(parent, live_config, all_series, on_saved=None, stor
     # 高度自适应：fit 前 card 尚未关闭 propagate，winfo_reqheight = 标题栏+内容+按钮的自然高；
     # fit() 再以主窗口高度封顶（不会超出屏幕）。
     parent.update_idletasks()
-    finalize_styled_dialog(parent, dialog, 680, max(320, dialog.card.winfo_reqheight()),
+    finalize_styled_dialog(parent, dialog, 820, max(320, dialog.card.winfo_reqheight()),
                            focus_widget=save_btn)
     _load_profile()
