@@ -71,19 +71,50 @@ def default_profile(series: str) -> dict:
     return base
 
 
-def training_profile(series: str) -> Optional[dict]:
-    """系列模型目录 params.json（训练配置）→ 实盘口径；模型缺失/无 params 时返回 None。
+def _load_ckpt_params(model_dir: Path) -> Optional[dict]:
+    """模型目录的配方：params.json 优先；缺失时从 ckpt 内嵌的 params 键提取。
 
+    （新机器只拉了仓库、没有 /data 模型目录时，配方只能从基线档案的 ckpt 里拿。）
+    """
+    pj = model_dir / "params.json"
+    if pj.exists():
+        try:
+            return json.loads(pj.read_text(encoding="utf-8"))
+        except Exception:
+            return None
+    candidates = [model_dir / "best.pt", *sorted(model_dir.glob("*.pt"))]
+    ckpt = next((p for p in candidates if p.exists()), None)
+    if ckpt is None:
+        return None
+    try:
+        import torch
+
+        ck = torch.load(str(ckpt), map_location="cpu", weights_only=False, mmap=True)
+        return dict(ck.get("params") or {}) or None
+    except Exception:
+        return None
+
+
+def training_profile(series: str) -> Optional[dict]:
+    """系列模型配方 → 实盘口径；模型缺失/无配方时返回 None。
+
+    来源优先级：扫描目录（/data models，params.json 或 ckpt 内嵌）→ 基线档案
+    （baseline_models 冻结副本，ckpt 内嵌 params）。新机器只有仓库档案时也能拿到
+    训练口径（否则会静默回落 0 费）。
     规则：port_select_slots 非空 ⇒ 资金池（N=首个名额），否则单票资金；
     费用取 params 的 fee_buy_bps/fee_sell_bps（缺省 0）；sizing_mode 原样带出。
     """
     short = str(series).partition(":")[0]
     try:
-        from PPOFramework.kline_model.predict_registry import (  # noqa: E501
-            resolve_ppo_spec)
-        model_dir = Path(resolve_ppo_spec(f"{short}:best")["model_dir"])
-        params = json.loads((model_dir / "params.json").read_text(encoding="utf-8"))
+        from PPOFramework.kline_model.predict_registry import resolve_ppo_spec
+
+        params = _load_ckpt_params(Path(resolve_ppo_spec(f"{short}:best")["model_dir"]))
+        if not params:
+            params = _load_ckpt_params(
+                Path(resolve_ppo_spec(f"{short}:best", source="baseline")["model_dir"]))
     except Exception:
+        return None
+    if not params:
         return None
     # 与 runner.py 同一解析：逗号分隔名额列表，首个 N 生效；格式非法直接抛，不静默降级。
     slots = [int(x) for x in str(params.get("port_select_slots") or "").split(",") if x.strip()]
@@ -98,10 +129,10 @@ def training_profile(series: str) -> Optional[dict]:
 
 
 def _effective_default(series: str) -> dict:
-    """系列默认口径：内置表优先；无内置的系列跟随模型训练配置（params.json）。
+    """系列默认口径：内置表优先；无内置的系列跟随模型配方（params.json / ckpt 内嵌）。
 
     否则新实验臂（如 pr-dm-s0）在详细配置里会显示 0 费用，且实盘真的按 0 费记账——
-    与「默认跟模型配置」的口径不一致。
+    与「默认跟模型配置」的口径不一致。配方来源：扫描目录 → 基线档案（新机器也能取到）。
     """
     short = str(series).partition(":")[0]
     if short in BUILTIN_PROFILES:
