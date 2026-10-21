@@ -622,10 +622,26 @@ def apply_ctk_theme():
     ctk.set_window_scaling(1.05)
 
 
+# matplotlib 需要字体族**自带 bold 字面**：WenQuanYi Micro Hei 只有 regular，
+# 每次画 fontweight="bold" 的图表文本都会刷
+#   findfont: Failed to find font weight bold for WenQuanYi Micro Hei, now using 400.
+# 图表单独用「带 bold 的 CJK 族优先」的字体栈（UI 字体 FONT_FAMILY 不变）。
+MPL_FONT_STACK = [
+    "Noto Sans CJK SC",
+    "Noto Sans CJK JP",
+    "Source Han Sans SC",
+    "Microsoft YaHei",
+    "SimHei",
+    "PingFang SC",
+    "Hiragino Sans GB",
+    *CJK_FONT_STACK,
+]
+
+
 def configure_matplotlib_fonts():
     """Try common CJK fonts first so chart text like 开/高/低/收 renders on Linux."""
     matplotlib.rcParams["font.family"] = "sans-serif"
-    matplotlib.rcParams["font.sans-serif"] = list(CJK_FONT_STACK)
+    matplotlib.rcParams["font.sans-serif"] = list(dict.fromkeys(MPL_FONT_STACK))
     matplotlib.rcParams["axes.unicode_minus"] = False
 
 

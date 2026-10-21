@@ -470,6 +470,13 @@ def show_limit_reason(root, store, code: str, name: str, hit: dict):
         if reason_tags:
             msg.extend(["", f"标签: {' | '.join(reason_tags)}"])
         show_alert(root, f"{label}原因", "\n".join(msg), level="info")
+    elif payload:
+        # 记录在（确实是涨停/跌停），但数据源未给原因（如近期跌停板文件无原因列）。
+        show_alert(
+            root, f"{label}原因",
+            f"{stock_label}\n日期: {date_label}\n\n该日{label}，但数据源未提供原因。",
+            level="info",
+        )
     else:
         show_alert(
             root, f"{label}原因",
