@@ -25,7 +25,7 @@
 
 ## 1. 注册与分发（模型如何被 UI 发现）
 
-注册表：`predict_ppo_general.py::PPO_MODEL_SPECS`（`model_key -> spec`）。
+注册表：`PPOFramework/kline_model/predict_registry.py::PPO_MODEL_SPECS`（`model_key -> spec`）。
 
 ```python
 PPO_MODEL_SPECS = {

@@ -62,6 +62,7 @@ def open_live_config_dialog(parent, live_config, all_series, on_saved=None, stor
         unselected_hover_color=CTkColors.CARD_BG,
         text_color=CTkColors.TEXT,
         border_width=0, bg_color=CTkColors.CARD_BG,
+        fg_color=CTkColors.CARD_BG,   # 段间圆角填充色：缺省灰 → 接缝露出深灰缺口
         corner_radius=8)
     src_seg.pack(anchor="w", padx=24, pady=(0, 10))
     src_seg.set("全部")
@@ -76,16 +77,31 @@ def open_live_config_dialog(parent, live_config, all_series, on_saved=None, stor
     grid.pack(fill=X, padx=12, pady=(0, 10))
     vis_vars: dict = {}
     check_widgets: dict = {}
+    vis_checked: dict = {}   # (来源, 系列) -> bool：勾选按来源独立，且切 tab 不丢草稿
+
+    def _stash_vis():
+        """把当前 tab 的勾选存回草稿（切 tab / 保存前调用）。"""
+        cur = src_state["cur"]
+        for s, var in vis_vars.items():
+            vis_checked[(cur, s)] = bool(var.get())
 
     def _rebuild_pool():
-        """按当前来源重建勾选框（分页滚动复用同一批 widget）。"""
+        """按当前来源重建勾选框（分页滚动复用同一批 widget）。
+
+        勾选状态以 (来源, 系列) 为键存草稿：「全部」里勾选不会影响「基线」，
+        反之亦然；切 tab 再切回也不丢。
+        """
         for cb in check_widgets.values():
             cb.destroy()
         check_widgets.clear()
         vis_vars.clear()
-        visible_now = set(live_config.visible_series())
+        cur = src_state["cur"]
+        saved = set(live_config.visible_series(cur))
         for s in _pool():
-            vis_vars[s] = BooleanVar(value=s in visible_now)
+            key = (cur, s)
+            if key not in vis_checked:
+                vis_checked[key] = s in saved
+            vis_vars[s] = BooleanVar(value=vis_checked[key])
             check_widgets[s] = ctk.CTkCheckBox(
                 grid, text=s, variable=vis_vars[s], font=(FONT_FAMILY, 12),
                 fg_color=CTkColors.BTN_PRIMARY_BG,
@@ -222,15 +238,19 @@ def open_live_config_dialog(parent, live_config, all_series, on_saved=None, stor
         status_var.set(f"已恢复到{src}：{s}")
 
     def _save():
-        # 勾选合并两个来源池（切到另一 tab 再保存时，另一池的既有勾选不得被覆盖）。
-        checked = [s for s in pools["全部"] + pools["基线"]
-                   if s in vis_vars and vis_vars[s].get()]
-        if not checked:
-            show_alert(dialog, "至少保留一个系列", "请至少勾选一个系列。", level="warn")
-            return
-        preferred = [s for s in DEFAULT_VISIBLE_SERIES if s in checked]
-        visible = preferred + [s for s in checked if s not in preferred]
-        live_config.set_visible_series(visible)
+        # 两个来源各存各的（勾选互不影响）；当前 tab 先把草稿落回。
+        _stash_vis()
+        per_source = {}
+        for src, pool in pools.items():
+            checked = [s for s in pool if vis_checked.get((src, s))]
+            if pool and not checked:
+                show_alert(dialog, "至少保留一个系列",
+                           f"「{src}」请至少勾选一个系列。", level="warn")
+                return
+            preferred = [s for s in DEFAULT_VISIBLE_SERIES if s in checked]
+            per_source[src] = preferred + [s for s in checked if s not in preferred]
+        for src, visible in per_source.items():
+            live_config.set_visible_series(visible, src)
 
         def _norm(p):   # 名额/分配只属于资金池：单票资金比对时剔除（防内置残留键假差异）
             p = dict(p)
@@ -254,7 +274,7 @@ def open_live_config_dialog(parent, live_config, all_series, on_saved=None, stor
                               f"是否清空 {s} 的全部实盘记录？（下次「更新实盘」会按新口径重建）",
                               ok_text="清空记录", cancel_text="保留"):
                     store.clear_series(s)
-        logger.info("live config saved: visible=%s profiles=%d", visible, len(draft))
+        logger.info("live config saved: visible=%s profiles=%d", per_source, len(draft))
         dialog.destroy()
         if on_saved:
             on_saved()
@@ -263,22 +283,30 @@ def open_live_config_dialog(parent, live_config, all_series, on_saved=None, stor
     row1.pack(fill=X, padx=12, pady=(0, 6))
     ctk.CTkLabel(row1, text="系列", fg_color=CTkColors.CARD_ALT_BG,
                  text_color=CTkColors.MUTED, font=(FONT_FAMILY, 11)).pack(side="left")
-    series_search = SearchComboBox(row1, values=all_series, textvariable=series_var,
-                                   command=_load_profile, width=180, max_candidates=8,
+
+    def _ordered_series() -> list:
+        """口径选单：已勾选的系列在前、未勾选的在后面（每次打开时重算，最多展 10 个）。"""
+        pool = _pool()
+        picked = [s for s in pool if s in vis_vars and vis_vars[s].get()]
+        return picked + [s for s in pool if s not in picked]
+
+    series_search = SearchComboBox(row1, values=_ordered_series(), textvariable=series_var,
+                                   values_provider=_ordered_series,
+                                   command=_load_profile, width=180, max_candidates=10,
                                    font=(FONT_FAMILY, 12, "bold"))
     series_search.pack(side="left", padx=(6, 16))
 
     def _switch_source(value: str):
-        """切换模型来源 tab：重建勾选池/分页，回落系列并重载口径。"""
+        """切换模型来源 tab：先把当前勾选存进草稿，再重建勾选池/分页并重载口径。"""
         if value == src_state["cur"]:
             return
+        _stash_vis()
         src_state["cur"] = value
         nonlocal vis_page, vis_pages
         vis_page = 0
         vis_pages = max(1, (len(_pool()) + VIS_PAGE_SIZE - 1) // VIS_PAGE_SIZE)
         _rebuild_pool()
         _render_vis_page()
-        series_search.set_values(_pool())
         s = series_var.get()
         if s not in _pool():
             series_var.set(_pool()[0] if _pool() else "")

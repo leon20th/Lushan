@@ -20,7 +20,7 @@ from Lushan.services.constants import (
 	ROBOTS_KEY,
 	START_CASH,
 )
-from RegimeFramework.regime_models.regime_denoise_notrade_multitask_conformer_macd.predict_ppo_general import (
+from PPOFramework.kline_model.predict_registry import (
 	DEFAULT_PPO_MODEL_KEY,
 	normalize_ppo_model_key,
 )

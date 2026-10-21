@@ -21,7 +21,7 @@ import threading
 import time
 from typing import Any, Dict, Optional
 
-from RegimeFramework.regime_models.regime_denoise_notrade_multitask_conformer_macd.predict_ppo_general import (
+from PPOFramework.kline_model.predict_registry import (
 	DEFAULT_PPO_MODEL_KEY,
 	available_baseline_model_keys,
 	available_ppo_model_keys,
@@ -235,7 +235,7 @@ class MachineAssistant:
 		if predictor is not None:
 			return predictor
 		# Import lazily so importing this module doesn't drag in torch etc.
-		from RegimeFramework.regime_models.regime_denoise_notrade_multitask_conformer_macd.predict_ppo_general import (
+		from PPOFramework.kline_model.predict_registry import (
 			PredictPPOGeneral,
 		)
 		predictor = PredictPPOGeneral(model_key=norm_key, device=device, source=source)
@@ -307,9 +307,12 @@ class MachineAssistant:
 									  source=source)
 		if not hasattr(predictor, "rollout"):
 			raise RuntimeError("当前后端不支持 rollout（需 loader 线 predict_ppo.LoaderPPO）")
-		return predictor.rollout(start_date, end_date, carries=carries,
-								 cancel_event=cancel_event, on_day=on_day,
-								 fee_buy_bps=fee_buy_bps, fee_sell_bps=fee_sell_bps)
+		try:
+			return predictor.rollout(start_date, end_date, carries=carries,
+									 cancel_event=cancel_event, on_day=on_day,
+									 fee_buy_bps=fee_buy_bps, fee_sell_bps=fee_sell_bps)
+		finally:
+			release_gpu_cache()
 
 	def rollout_portfolio(self, start_date: str, end_date: str, n_slots: int = 8,
 					  fee_buy_bps: float = 2.5, fee_sell_bps: float = 12.5,
@@ -321,10 +324,13 @@ class MachineAssistant:
 									  source=source)
 		if not hasattr(predictor, "rollout_portfolio"):
 			raise RuntimeError("当前后端不支持组合回放（需 loader 线 predict_ppo.LoaderPPO）")
-		return predictor.rollout_portfolio(start_date, end_date, n_slots=n_slots,
-										   fee_buy_bps=fee_buy_bps, fee_sell_bps=fee_sell_bps,
-										   sizing_mode=sizing_mode, initial_book=initial_book,
-										   cancel_event=cancel_event, on_day=on_day)
+		try:
+			return predictor.rollout_portfolio(start_date, end_date, n_slots=n_slots,
+											   fee_buy_bps=fee_buy_bps, fee_sell_bps=fee_sell_bps,
+											   sizing_mode=sizing_mode, initial_book=initial_book,
+											   cancel_event=cancel_event, on_day=on_day)
+		finally:
+			release_gpu_cache()
 
 
 def int_to_datestr(d: int) -> str:
@@ -365,6 +371,25 @@ def compute_last_trade_return(ops: list, history: list, final_position: int, fin
 		return 0.0
 	buy_nav = _find_last_buy_nav()
 	return (sell_nav / buy_nav - 1.0) if buy_nav > 0 else 0.0
+
+
+def release_gpu_cache() -> None:
+	"""把 PyTorch 缓存池里的空闲块还给驱动（预测收尾调用）。
+
+	实盘回放是「一天一批 = 全市场」：约 4961 只 × 61 bar × 928 维，单日输入就 ~1GiB，
+	加上状态塔激活峰值好几 GB。PyTorch 默认把这些块留在缓存池里不还给驱动——
+	算完看起来显存一直“满着”。已持有的模型/张量不受影响，只归还空闲块。
+	"""
+	import gc
+
+	gc.collect()
+	try:
+		import torch
+
+		if torch.cuda.is_available():
+			torch.cuda.empty_cache()
+	except Exception:
+		pass
 
 
 def run_live_prediction(machine, store, data, model_key: str, start_date: str, end_date: str,

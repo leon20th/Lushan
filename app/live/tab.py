@@ -10,7 +10,7 @@ import customtkinter as ctk
 from typing import Any, Dict, Optional
 
 from Lushan.data.manager import DataManager
-from Lushan.ui.theme import CTkColors, FONT_FAMILY, c
+from Lushan.ui.theme import CTkColors, FONT_FAMILY
 from Lushan.ui.dialogs import (
 	show_alert)
 from Lushan.ui.task_runner import TaskRunner
@@ -64,6 +64,9 @@ class LiveTab(LiveSidebarMixin, LiveTableMixin, LiveFiltersMixin, LiveTableMenuM
 		self._cat_buttons: Dict[str, dict] = {}  # cat_id -> {frame, label, del_btn}
 		# 模型来源 tab：「全部」=扫描目录 /「基线」=baseline_models（记住上次选择）。
 		self._model_source: str = self.live_config.last_source() if self.live_config is not None else "全部"
+		self._menu_popup: Optional[ctk.CTkFrame] = None   # 工具栏「菜单」窗口内浮层
+		self._menu_click_bind: Optional[str] = None
+		self._menu_esc_bind: Optional[str] = None
 		self._build_ui()
 		# Task runner（菜单化工具栏后无按钮锚点；进度走状态栏 + 终端面板）。
 		self._market_runner = TaskRunner(
@@ -76,23 +79,25 @@ class LiveTab(LiveSidebarMixin, LiveTableMixin, LiveFiltersMixin, LiveTableMenuM
 		self._load_default_model()
 
 	def _build_ui(self):
+		self._close_toolbar_menu()
 		toolbar = ctk.CTkFrame(self.parent, fg_color=CTkColors.TOPBAR_BG, height=52)
 		toolbar.pack(side=TOP, fill=X, pady=(8, 6))
 		toolbar.pack_propagate(False)
 
 		# 模型来源切换：「全部」= models/ 扫描目录 ·「基线」= baseline_models 档案。
-		self.source_seg = ctk.CTkSegmentedButton(
-			toolbar, values=["全部", "基线"],
-			font=(FONT_FAMILY, 11, "bold"), height=30,
-			selected_color=CTkColors.BTN_PRIMARY_BG,
-			selected_hover_color=CTkColors.BTN_PRIMARY_HOVER,
-			unselected_color=CTkColors.CARD_ALT_BG,
-			unselected_hover_color=CTkColors.CARD_BG,
-			text_color=CTkColors.TEXT,
-			border_width=0, bg_color=CTkColors.TOPBAR_BG,
-			corner_radius=8, command=self._on_source_changed)
+		# 用两枚独立胶囊而非 CTkSegmentedButton：后者用 fg_color 填段间圆角，默认值是
+		# 灰色 → 两段接缝处露出深灰三角缺口（很丑），且底边多一条灰线。
+		self.source_seg = ctk.CTkFrame(toolbar, fg_color=CTkColors.TOPBAR_BG)
 		self.source_seg.pack(side=LEFT, padx=(16, 6))
-		self.source_seg.set(self._model_source)
+		self._source_btns: Dict[str, ctk.CTkButton] = {}
+		for _name in ("全部", "基线"):
+			_btn = ctk.CTkButton(
+				self.source_seg, text=_name, width=56, height=30, corner_radius=8,
+				border_width=0, font=(FONT_FAMILY, 11, "bold"),
+				command=lambda v=_name: self._on_source_changed(v))
+			_btn.pack(side=LEFT, padx=(0, 6))
+			self._source_btns[_name] = _btn
+		self._sync_source_buttons()
 
 		ctk.CTkLabel(
 			toolbar, text="系列", fg_color=CTkColors.TOPBAR_BG,
@@ -103,7 +108,15 @@ class LiveTab(LiveSidebarMixin, LiveTableMixin, LiveFiltersMixin, LiveTableMenuM
 		self.series_combo = ctk.CTkComboBox(
 			toolbar, variable=self.series_var,
 			state="readonly",
-			font=(FONT_FAMILY, 12, "bold"), width=110,
+			font=(FONT_FAMILY, 12, "bold"), width=110, height=30,
+			corner_radius=8, border_width=0,
+			fg_color=CTkColors.CARD_ALT_BG, border_color=CTkColors.CARD_ALT_BG,
+			button_color=CTkColors.CARD_ALT_BG, button_hover_color=CTkColors.BORDER_SOFT,
+			text_color=CTkColors.TEXT,
+			dropdown_fg_color=CTkColors.CARD_BG,
+			dropdown_hover_color=CTkColors.CARD_ALT_BG,
+			dropdown_text_color=CTkColors.TEXT,
+			dropdown_font=(FONT_FAMILY, 12),
 			command=self._on_series_selected)
 		self.series_combo.pack(side=LEFT)
 
@@ -115,7 +128,15 @@ class LiveTab(LiveSidebarMixin, LiveTableMixin, LiveFiltersMixin, LiveTableMenuM
 		self.version_combo = ctk.CTkComboBox(
 			toolbar, variable=self.version_var,
 			state="readonly",
-			font=(FONT_FAMILY, 12, "bold"), width=90,
+			font=(FONT_FAMILY, 12, "bold"), width=90, height=30,
+			corner_radius=8, border_width=0,
+			fg_color=CTkColors.CARD_ALT_BG, border_color=CTkColors.CARD_ALT_BG,
+			button_color=CTkColors.CARD_ALT_BG, button_hover_color=CTkColors.BORDER_SOFT,
+			text_color=CTkColors.TEXT,
+			dropdown_fg_color=CTkColors.CARD_BG,
+			dropdown_hover_color=CTkColors.CARD_ALT_BG,
+			dropdown_text_color=CTkColors.TEXT,
+			dropdown_font=(FONT_FAMILY, 12),
 			command=self._on_version_selected)
 		self.version_combo.pack(side=LEFT)
 
@@ -168,35 +189,94 @@ class LiveTab(LiveSidebarMixin, LiveTableMixin, LiveFiltersMixin, LiveTableMenuM
 		self._build_terminal_panel()
 
 	def _open_toolbar_menu(self):
-		"""右侧菜单按钮：所有操作作为子项（运行中对应项变为终止）。"""
-		menu = self._build_toolbar_menu()
-		try:
-			menu.tk_popup(self.btn_menu.winfo_rootx(),
-						  self.btn_menu.winfo_rooty() + self.btn_menu.winfo_height())
-		finally:
-			menu.grab_release()
+		"""右侧菜单：画在窗口内的浮层。
 
-	def _build_toolbar_menu(self) -> tk.Menu:
-		menu = tk.Menu(
-			self.app.root, tearoff=0,
-			bg=c(CTkColors.CARD_BG), fg=c(CTkColors.TEXT),
-			activebackground=c(CTkColors.ACCENT),
-			activeforeground=c(CTkColors.BTN_PRIMARY_TEXT),
-			font=(FONT_FAMILY, 12), relief="flat")
-		if self._prediction_running:
-			menu.add_command(label="终止更新实盘", command=self._on_update_clicked)
-		else:
-			menu.add_command(label="更新实盘", command=self._on_update_clicked)
-		if self._market_runner.running:
-			menu.add_command(label="终止行情更新", command=self._on_update_market_data_clicked)
-		else:
-			menu.add_command(label="更新行情数据", command=self._on_update_market_data_clicked)
-		menu.add_command(label="刷新", command=self._on_refresh_clicked)
-		menu.add_separator()
-		menu.add_command(label="详细配置", command=self._open_live_config)
-		menu.add_separator()
-		menu.add_command(label="清空实盘记录", command=self._on_clear_records_clicked)
-		return menu
+		不用 tk.Menu 原生弹出——X11/WSLg 下它是独立窗口，切到别的窗口后不跟随、
+		残留在桌面上；窗口内浮层随窗口一起隐藏，不存在该问题。
+		"""
+		if self._menu_popup is not None:
+			self._close_toolbar_menu()
+			return
+
+		pop = ctk.CTkFrame(self.parent, fg_color=CTkColors.CARD_BG, corner_radius=8,
+						   border_width=1, border_color=CTkColors.BORDER, width=150)
+		for label, command in self._toolbar_menu_items():
+			if label is None:   # 分隔线
+				ctk.CTkFrame(pop, fg_color=CTkColors.BORDER_SOFT, height=1) \
+					.pack(fill=X, padx=10, pady=4)
+				continue
+			ctk.CTkButton(
+				pop, text=label, anchor="w", height=28, corner_radius=6,
+				fg_color="transparent", hover_color=CTkColors.CARD_ALT_BG,
+				text_color=CTkColors.TEXT, font=(FONT_FAMILY, 12),
+				command=lambda c=command: self._run_menu_command(c)) \
+				.pack(fill=X, padx=6, pady=1)
+
+		# 先量实际尺寸，再贴着「菜单」按钮右下角定位（窗口内浮层，右对齐）。
+		# 注意 CTk 不允许在 place() 里传 width/height，尺寸只能在构造/configure 时给。
+		pop.update_idletasks()
+		width = max(150, pop.winfo_reqwidth())
+		height = pop.winfo_reqheight()
+		pop.configure(width=width, height=height)
+		x = (self.btn_menu.winfo_rootx() - self.parent.winfo_rootx()
+			 + self.btn_menu.winfo_width() - width)
+		y = (self.btn_menu.winfo_rooty() - self.parent.winfo_rooty()
+			 + self.btn_menu.winfo_height() + 4)
+		x = max(0, min(x, max(0, self.parent.winfo_width() - width)))
+		y = max(0, min(y, max(0, self.parent.winfo_height() - height)))
+		pop.place(x=x, y=y)
+		pop.lift()
+		self._menu_popup = pop
+		self._menu_click_bind = self.app.root.bind_all(
+			"<Button-1>", self._on_menu_global_click, add="+")
+		self._menu_esc_bind = self.app.root.bind_all(
+			"<Escape>", lambda _e: self._close_toolbar_menu(), add="+")
+
+	def _toolbar_menu_items(self) -> list:
+		"""菜单项（None=分隔线）；运行中对应项变成「终止…」。"""
+		return [
+			("终止更新实盘" if self._prediction_running else "更新实盘",
+			 self._on_update_clicked),
+			("终止行情更新" if self._market_runner.running else "更新行情数据",
+			 self._on_update_market_data_clicked),
+			("刷新", self._on_refresh_clicked),
+			(None, None),
+			("详细配置", self._open_live_config),
+			(None, None),
+			("清空实盘记录", self._on_clear_records_clicked),
+		]
+
+	def _run_menu_command(self, command):
+		self._close_toolbar_menu()
+		command()
+
+	def _on_menu_global_click(self, event):
+		w = getattr(event, "widget", None)
+		while w is not None:
+			if w is self._menu_popup or w is self.btn_menu:
+				return   # 点菜单项 / 再点一次「菜单」按钮 → 交给按钮自己处理（切换）
+			w = getattr(w, "master", None)
+		self._close_toolbar_menu()
+
+	def _close_toolbar_menu(self):
+		if self._menu_popup is not None:
+			try:
+				self._menu_popup.destroy()
+			except Exception:
+				pass
+			self._menu_popup = None
+		if self._menu_click_bind is not None:
+			try:
+				self.app.root.unbind_all(self._menu_click_bind)
+			except Exception:
+				pass
+			self._menu_click_bind = None
+		if self._menu_esc_bind is not None:
+			try:
+				self.app.root.unbind_all(self._menu_esc_bind)
+			except Exception:
+				pass
+			self._menu_esc_bind = None
 
 	def _load_default_model(self, restore_page: bool = False):
 		self._refresh_model_list()
@@ -210,7 +290,8 @@ class LiveTab(LiveSidebarMixin, LiveTableMixin, LiveFiltersMixin, LiveTableMenuM
 		其次机器账号绑定版本，最后可见列表首项 + best。
 		"""
 		registered = sorted({key.partition(":")[0] for key in self._source_keys()})
-		visible = [s for s in self.live_config.visible_series() if s in registered]
+		visible = [s for s in self.live_config.visible_series(self._model_source)
+				   if s in registered]
 		if not visible:
 			# 基线 tab：档案系列不在可见名单属常态 → 全部列出；「全部」tab 保持首项兑底。
 			visible = registered if self._model_source == "基线" else registered[:1] or ["(无)"]
@@ -254,6 +335,15 @@ class LiveTab(LiveSidebarMixin, LiveTableMixin, LiveFiltersMixin, LiveTableMenuM
 			return available_machine_baseline_keys()
 		return available_machine_model_keys()
 
+	def _sync_source_buttons(self):
+		"""来源切换配色：选中=主色实心（深色字），未选=中性底色（灰字）。"""
+		for name, btn in self._source_btns.items():
+			on = name == self._model_source
+			btn.configure(
+				fg_color=CTkColors.BTN_PRIMARY_BG if on else CTkColors.CARD_ALT_BG,
+				hover_color=CTkColors.BTN_PRIMARY_HOVER if on else CTkColors.CARD_BG,
+				text_color=CTkColors.BTN_PRIMARY_TEXT if on else CTkColors.MUTED)
+
 	def _on_source_changed(self, value: str):
 		"""切换模型来源 tab：记住选择、重置系列/版本并重载默认模型。"""
 		if value == self._model_source:
@@ -261,6 +351,7 @@ class LiveTab(LiveSidebarMixin, LiveTableMixin, LiveFiltersMixin, LiveTableMenuM
 		self._model_source = value
 		self.live_config.set_last_source(value)
 		self.live_config.save()
+		self._sync_source_buttons()
 		self.series_var.set("")
 		self.version_var.set("")
 		self._load_default_model()

@@ -23,8 +23,9 @@ class SearchComboBox(ctk.CTkFrame):
 
     def __init__(self, master, values=None, *, textvariable=None, command=None,
                  width=170, height=30, max_candidates=8, font=None,
-                 placeholder="输入以搜索…"):
+                 placeholder="输入以搜索…", values_provider=None):
         self._values = list(values or [])
+        self._values_provider = values_provider   # 每次打开时重新取候选（顺序可动态）
         self._command = command
         self._max_candidates = max(3, int(max_candidates))
         self._var = textvariable if textvariable is not None else tk.StringVar(master=master)
@@ -39,6 +40,7 @@ class SearchComboBox(ctk.CTkFrame):
         self._popup_open = False
         self._matches = []
         self._active = -1
+        self._typed = False         # 打开后是否已手动输入（未输入时不按当前值过滤）
         self._syncing = False       # 防 var 回写递归
         self._picking = False       # 防程序化 selection 触发回选
         self._click_bind = None
@@ -150,6 +152,15 @@ class SearchComboBox(ctk.CTkFrame):
 
     def _open(self, _event=None):
         self._ensure_popup()
+        if self._values_provider is not None:
+            try:
+                self._values = list(self._values_provider() or [])
+            except Exception:
+                pass
+        # 打开时列全量候选（当前值不参与过滤），只有手动打字才过滤。
+        self._typed = False
+        cur = self._var.get()
+        self._active = self._values.index(cur) if cur in self._values else -1
         self._refresh()
         if self._popup_open:
             return
@@ -161,6 +172,7 @@ class SearchComboBox(ctk.CTkFrame):
         if not self._popup_open:
             return
         self._popup_open = False
+        self._typed = False
         self._popup.place_forget()
         if self._click_bind is not None:
             try:
@@ -172,7 +184,7 @@ class SearchComboBox(ctk.CTkFrame):
     def _refresh(self):
         if self._popup is None:
             return
-        self._matches = self._filter(self._var.get())
+        self._matches = self._filter(self._var.get() if self._typed else "")
         n = len(self._matches)
         self._active = min(self._active, n - 1) if n else -1
         self._listbox.delete(0, "end")
@@ -180,9 +192,15 @@ class SearchComboBox(ctk.CTkFrame):
             self._listbox.insert("end", v)
         if n:
             rows = min(n, self._max_candidates)
+            # 浮层内嵌在窗口里，不能超出窗口高度：按窗口高再收一次行数。
+            win_h = max(self._root_win.winfo_height() if self._root_win else 600, 1)
+            rows = min(rows, max(3, (win_h - 48) // max(self._line_h, 1)))
             self._listbox.configure(height=rows)
             self._listbox.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
-            self._scrollbar.pack(side=tk.RIGHT, fill=tk.Y)
+            if n > rows:
+                self._scrollbar.pack(side=tk.RIGHT, fill=tk.Y)
+            else:
+                self._scrollbar.pack_forget()
             self._empty.pack_forget()
             w = max(self.winfo_width() or 180,
                     min(self._lfont.measure(max(self._matches, key=len)) + 30, 400))
@@ -242,6 +260,7 @@ class SearchComboBox(ctk.CTkFrame):
     def _on_var_changed(self, *_args):
         if self._syncing or not self._popup_open:
             return
+        self._typed = True
         self._refresh()
 
     def _on_down(self, _event=None):

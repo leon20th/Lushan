@@ -79,7 +79,7 @@ def training_profile(series: str) -> Optional[dict]:
     """
     short = str(series).partition(":")[0]
     try:
-        from RegimeFramework.regime_models.regime_denoise_notrade_multitask_conformer_macd.predict_ppo_general import (  # noqa: E501
+        from PPOFramework.kline_model.predict_registry import (  # noqa: E501
             resolve_ppo_spec)
         model_dir = Path(resolve_ppo_spec(f"{short}:best")["model_dir"])
         params = json.loads((model_dir / "params.json").read_text(encoding="utf-8"))
@@ -95,6 +95,18 @@ def training_profile(series: str) -> Optional[dict]:
     return {"mode": "perstock",
             "fee_buy_bps": float(params.get("fee_buy_bps") or 0.0),
             "fee_sell_bps": float(params.get("fee_sell_bps") or 0.0)}
+
+
+def _effective_default(series: str) -> dict:
+    """系列默认口径：内置表优先；无内置的系列跟随模型训练配置（params.json）。
+
+    否则新实验臂（如 pr-dm-s0）在详细配置里会显示 0 费用，且实盘真的按 0 费记账——
+    与「默认跟模型配置」的口径不一致。
+    """
+    short = str(series).partition(":")[0]
+    if short in BUILTIN_PROFILES:
+        return default_profile(short)
+    return training_profile(short) or default_profile(short)
 
 
 class LiveConfigStore:
@@ -121,14 +133,24 @@ class LiveConfigStore:
             json.dump(self.data, f, ensure_ascii=False, indent=2)
 
     # ---- 可见系列 ----
-    def visible_series(self) -> List[str]:
-        raw = self.data.get("visible_series")
+    def visible_series(self, source: str = "全部") -> List[str]:
+        """当前来源下实盘页可见的系列（两个来源各存各的，互不影响）。
+
+        source=「基线」读 visible_series_baseline；旧配置没有这个键时回落到
+        共用的 visible_series（升级后两边先保持同一份，用户可再分开勾）。
+        """
+        key = "visible_series_baseline" if source == "基线" else "visible_series"
+        raw = self.data.get(key)
+        if raw is None:
+            raw = self.data.get("visible_series")
         if raw is None:
             return list(DEFAULT_VISIBLE_SERIES)
-        return [str(s) for s in raw]
+        # 去重保序：历史配置可能因两池合并写入重复项 → 下拉框会出现同名两条。
+        return list(dict.fromkeys(str(s) for s in raw))
 
-    def set_visible_series(self, series: List[str]):
-        self.data["visible_series"] = [str(s) for s in series]
+    def set_visible_series(self, series: List[str], source: str = "全部"):
+        key = "visible_series_baseline" if source == "基线" else "visible_series"
+        self.data[key] = list(dict.fromkeys(str(s) for s in series))
 
     # ---- 最近选择的模型/版本 ----
     def last_model(self) -> Optional[tuple]:
@@ -156,7 +178,7 @@ class LiveConfigStore:
     # ---- 实盘口径 ----
     def profile(self, series: str) -> dict:
         short = str(series).partition(":")[0]
-        prof = default_profile(short)
+        prof = _effective_default(short)
         override = (self.data.get("profiles") or {}).get(short)
         if isinstance(override, dict):
             prof.update({k: v for k, v in override.items() if k in _PROFILE_KEYS})
@@ -165,7 +187,7 @@ class LiveConfigStore:
         return prof
 
     def set_profile(self, series: str, profile: dict):
-        """写覆盖；与内置默认相同则删除覆盖（保持隐藏默认语义）。不落盘，调用方 save()。"""
+        """写覆盖；与默认口径相同则删除覆盖（保持隐藏默认语义）。不落盘，调用方 save()。"""
         short = str(series).partition(":")[0]
         cur = self.profile(short)
         for k in _PROFILE_KEYS:
@@ -176,7 +198,7 @@ class LiveConfigStore:
             cur.pop("n_slots", None)
             cur.pop("sizing_mode", None)
         profiles = self.data.setdefault("profiles", {})
-        if cur == default_profile(short):
+        if cur == _effective_default(short):
             profiles.pop(short, None)
         else:
             profiles[short] = cur
