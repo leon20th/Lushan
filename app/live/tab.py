@@ -62,7 +62,8 @@ class LiveTab(LiveSidebarMixin, LiveTableMixin, LiveFiltersMixin, LiveTableMenuM
 		self._watchlist = self.data.get_watchlist_store()
 		self.live_config = self.data.get_live_config()
 		self._cat_buttons: Dict[str, dict] = {}  # cat_id -> {frame, label, del_btn}
-		self._model_source: str = "全部"  # 模型来源 tab：「全部」=扫描目录 /「基线」=baseline_models
+		# 模型来源 tab：「全部」=扫描目录 /「基线」=baseline_models（记住上次选择）。
+		self._model_source: str = self.live_config.last_source() if self.live_config is not None else "全部"
 		self._build_ui()
 		# Task runner（菜单化工具栏后无按钮锚点；进度走状态栏 + 终端面板）。
 		self._market_runner = TaskRunner(
@@ -83,13 +84,14 @@ class LiveTab(LiveSidebarMixin, LiveTableMixin, LiveFiltersMixin, LiveTableMenuM
 		self.source_seg = ctk.CTkSegmentedButton(
 			toolbar, values=["全部", "基线"],
 			font=(FONT_FAMILY, 11, "bold"), height=30,
-			selected_color=CTkColors.ACCENT_ALT,
-			selected_hover_color=CTkColors.ACCENT_ALT_HOVER,
+			selected_color=CTkColors.BTN_PRIMARY_BG,
+			selected_hover_color=CTkColors.BTN_PRIMARY_HOVER,
 			unselected_color=CTkColors.CARD_ALT_BG,
 			unselected_hover_color=CTkColors.CARD_BG,
+			text_color=CTkColors.TEXT,
 			corner_radius=8, command=self._on_source_changed)
 		self.source_seg.pack(side=LEFT, padx=(16, 6))
-		self.source_seg.set("全部")
+		self.source_seg.set(self._model_source)
 
 		ctk.CTkLabel(
 			toolbar, text="系列", fg_color=CTkColors.TOPBAR_BG,
@@ -209,7 +211,8 @@ class LiveTab(LiveSidebarMixin, LiveTableMixin, LiveFiltersMixin, LiveTableMenuM
 		registered = sorted({key.partition(":")[0] for key in self._source_keys()})
 		visible = [s for s in self.live_config.visible_series() if s in registered]
 		if not visible:
-			visible = registered[:1] or ["(无)"]
+			# 基线 tab：档案系列不在可见名单属常态 → 全部列出；「全部」tab 保持首项兑底。
+			visible = registered if self._model_source == "基线" else registered[:1] or ["(无)"]
 		self.series_combo.configure(values=visible)
 		last = self.live_config.last_model()
 		current = self.series_var.get()
@@ -251,10 +254,12 @@ class LiveTab(LiveSidebarMixin, LiveTableMixin, LiveFiltersMixin, LiveTableMenuM
 		return available_machine_scanned_keys()
 
 	def _on_source_changed(self, value: str):
-		"""切换模型来源 tab：重置系列/版本并重载默认模型。"""
+		"""切换模型来源 tab：记住选择、重置系列/版本并重载默认模型。"""
 		if value == self._model_source:
 			return
 		self._model_source = value
+		self.live_config.set_last_source(value)
+		self.live_config.save()
 		self.series_var.set("")
 		self.version_var.set("")
 		self._load_default_model()

@@ -144,6 +144,15 @@ class LiveConfigStore:
         """记住实盘页当前选择。不落盘，调用方 save()。"""
         self.data["last_model"] = f"{series}:{version}"
 
+    def last_source(self) -> str:
+        """实盘页最近一次的模型来源 tab（「全部」/「基线」）。"""
+        raw = str(self.data.get("last_source") or "")
+        return raw if raw in ("全部", "基线") else "全部"
+
+    def set_last_source(self, source: str):
+        """记住模型来源 tab。不落盘，调用方 save()。"""
+        self.data["last_source"] = source
+
     # ---- 实盘口径 ----
     def profile(self, series: str) -> dict:
         short = str(series).partition(":")[0]

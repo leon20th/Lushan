@@ -56,10 +56,11 @@ def open_live_config_dialog(parent, live_config, all_series, on_saved=None, stor
     src_seg = ctk.CTkSegmentedButton(
         card, values=["全部", "基线"],
         font=(FONT_FAMILY, 11, "bold"), height=28,
-        selected_color=CTkColors.ACCENT_ALT,
-        selected_hover_color=CTkColors.ACCENT_ALT_HOVER,
+        selected_color=CTkColors.BTN_PRIMARY_BG,
+        selected_hover_color=CTkColors.BTN_PRIMARY_HOVER,
         unselected_color=CTkColors.CARD_ALT_BG,
         unselected_hover_color=CTkColors.CARD_BG,
+        text_color=CTkColors.TEXT,
         corner_radius=8)
     src_seg.pack(anchor="w", padx=24, pady=(0, 10))
     src_seg.set("全部")
