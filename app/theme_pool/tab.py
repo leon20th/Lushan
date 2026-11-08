@@ -24,7 +24,8 @@ from Lushan.ui.theme import (
 from Lushan.ui.helpers import bind_wheel, wheel_units
 from Lushan.data.live_config import LiveConfigStore
 from Lushan.pipelines.predict import (
-	available_machine_model_keys, available_machine_versions)
+	available_machine_baseline_keys, available_machine_model_keys,
+	available_machine_versions)
 from Lushan.app.theme_pool.data import ThemePoolData, CH_LABEL, MCOLS, NON_POOL
 from Lushan.app.theme_pool.chart import PoolCycleChart
 from Lushan.app.theme_pool.stock_table import StockTable
@@ -55,7 +56,10 @@ class ThemePoolTab:
 		self.app = app
 		self.data = ThemePoolData()
 		self.live_config = LiveConfigStore(THEME_POOL_CONFIG_FILE)
-		self._model_source = "全部"
+		# 模型来源锁死「基线」（baseline_models 档案）——2026-11-09 用户定：
+		# 本 tab 模型只用 baseline_models；详细配置「基线」勾选池置空、不参与过滤；
+		# 配置走本 tab 私有 live_config_theme_pool.json，不与实盘 tab 共享防污染。
+		self._model_source = "基线"
 		self._pools = []
 		self._named = {}
 		self._visible = []
@@ -561,7 +565,7 @@ class ThemePoolTab:
 
 	# ==================== 模型 / 配置 ====================
 	def _refresh_model_list(self):
-		registered = sorted({k.partition(":")[0] for k in available_machine_model_keys()})
+		registered = sorted({k.partition(":")[0] for k in available_machine_baseline_keys()})
 		visible = registered or ["(无)"]
 		self.series_combo.configure(values=visible)
 		last = self.live_config.last_model()
@@ -630,4 +634,5 @@ class ThemePoolTab:
 								title="题材池详细配置",
 								on_saved=self._refresh_stats,
 								store=None,
+								baseline_series=[],
 								current_series=self.series_var.get())
