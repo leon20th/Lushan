@@ -49,7 +49,7 @@ class LivePredictMixin:
 			title="行情数据更新中", task_fn=_task,
 			on_done=_on_done, on_error=_on_error, redirect_stdout=False)
 
-	def _on_update_clicked(self):
+	def _on_update_clicked(self, model_key=None, live_config=None, model_source=None):
 		if self._prediction_running:
 			if self._prediction_cancel:
 				self._prediction_cancel.set()
@@ -58,8 +58,10 @@ class LivePredictMixin:
 
 		from bisect import bisect_right
 
-		model_key = self._current_model_key or self.app.machine.model_key
-		profile = self.live_config.profile(model_key)
+		model_key = model_key or self._current_model_key or self.app.machine.model_key
+		_cfg = live_config or self.live_config
+		_src = model_source or self._model_source
+		profile = _cfg.profile(model_key)
 		is_portfolio = str(profile.get("mode")) == "portfolio"
 		meta = self.data.get_dataset_meta()
 		if not meta or not meta.get("latest_date"):
@@ -156,7 +158,7 @@ class LivePredictMixin:
 		try:
 			dev = self.app.machine.inference_config.device
 			# 基线 tab → 从 baseline_models 档案加载（不读 /data）
-			model_source = "baseline" if self._model_source == "基线" else "scanned"
+			model_source = "baseline" if _src == "基线" else "scanned"
 			_pred = self.app.machine.get_predictor(model_key, device=dev, source=model_source); _ag = int(profile.get("age_gate") or 0); _pred.params.update({"age_gate_val": _ag, "age_max": int(profile.get("age_max") or 30), "age_table_dir": str(profile.get("age_table_dir") or AGE_TABLE_DIR)} if _ag else {"age_gate_val": 0})
 		except Exception as exc:
 			self._reset_prediction_state()
@@ -179,7 +181,7 @@ class LivePredictMixin:
 
 		def _worker():
 			try:
-				model_source = "baseline" if self._model_source == "基线" else "scanned"
+				model_source = "baseline" if _src == "基线" else "scanned"
 				if is_portfolio:
 					records, sl, extra = run_live_prediction_portfolio(
 						self.app.machine, self.store, self.data,

@@ -112,6 +112,13 @@ class ThemePoolTab:
 		self.version_combo.pack(side=LEFT)
 
 		ctk.CTkButton(
+			toolbar, text="更新实盘",
+			fg_color=CTkColors.BTN_PRIMARY_BG, text_color=CTkColors.TEXT,
+			hover_color=CTkColors.BTN_PRIMARY_HOVER, font=(FONT_FAMILY, 11, "bold"),
+			height=32, corner_radius=8, cursor="hand2",
+			command=self._on_update_live).pack(side=LEFT, padx=(12, 0))
+
+		ctk.CTkButton(
 			toolbar, text="详细配置",
 			fg_color=CTkColors.CARD_ALT_BG, text_color=CTkColors.TEXT,
 			hover_color=CTkColors.CARD_BG, font=(FONT_FAMILY, 11, "bold"),
@@ -629,10 +636,24 @@ class ThemePoolTab:
 
 	def _open_config(self):
 		from Lushan.app.live.config_dialog import open_live_config_dialog
-		all_series = sorted({k.partition(":")[0] for k in available_machine_model_keys()})
-		open_live_config_dialog(self.app.root, self.live_config, all_series,
-								title="题材池详细配置",
-								on_saved=self._refresh_stats,
-								store=None,
-								baseline_series=[],
-								current_series=self.series_var.get())
+		# 模型选择 = 基线系列（与下拉框同源）；勾选默认置空、不参与过滤（2026-11-09 用户定）
+		baseline = sorted({k.partition(":")[0] for k in available_machine_baseline_keys()})
+		open_live_config_dialog(self.app.root, self.live_config, [],
+		                                title="题材池详细配置",
+		                                on_saved=self._refresh_stats,
+		                                store=None,
+		                                baseline_series=baseline,
+		                                current_series=self.series_var.get())
+
+	def _on_update_live(self):
+		"""跑实盘：委托实盘 tab 的 LivePredictMixin 同一管线（进度在实盘 tab 终端显示），
+		模型/配置/来源用本 tab 的（来源=基线，配置=live_config_theme_pool.json）。"""
+		from Lushan.ui.dialogs import show_alert
+		series, version = self.series_var.get(), self.version_var.get()
+		if not series or series == "(无)" or not version:
+			show_alert(self.app.root, "未选模型", "请先选择系列与版本。", level="warn")
+			return
+		self.app.live_tab._on_update_clicked(
+			model_key=f"{series}:{version}",
+			live_config=self.live_config,
+			model_source="基线")

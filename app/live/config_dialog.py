@@ -49,7 +49,8 @@ def open_live_config_dialog(parent, live_config, all_series, on_saved=None, stor
 
     # ---- 模型来源 tab（全部 / 基线）----
     pools = {"全部": list(all_series), "基线": list(baseline_series or [])}
-    src_state = {"cur": "全部"}
+    # 默认源：一侧为空时自动落到非空侧（实盘双池默认「全部」；单基线池的 tab 默认「基线」）
+    src_state = {"cur": ("基线" if not all_series and (baseline_series or []) else "全部")}
 
     def _pool() -> list:
         return pools[src_state["cur"]]
@@ -66,7 +67,7 @@ def open_live_config_dialog(parent, live_config, all_series, on_saved=None, stor
         fg_color=CTkColors.CARD_BG,   # 段间圆角填充色：缺省灰 → 接缝露出深灰缺口
         corner_radius=8)
     src_seg.pack(anchor="w", padx=24, pady=(0, 10))
-    src_seg.set("全部")
+    src_seg.set(src_state["cur"])
 
     # ---- 系列可见性 ----
     vis_box = ctk.CTkFrame(card, fg_color=CTkColors.CARD_ALT_BG, corner_radius=8)
