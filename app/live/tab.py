@@ -404,6 +404,7 @@ class LiveTab(LiveSidebarMixin, LiveTableMixin, LiveFiltersMixin, LiveTableMenuM
 				f"({_f(p.get('port_total_return')) * 100:+.2f}%) · 超额 {_f(p.get('port_excess_ret')) * 100:+.2f}% · "
 				f"回撤 {_f(p.get('port_max_dd')) * 100:.1f}% · 现金 {_f(p.get('port_cash_frac')) * 100:.0f}% · "
 				f"买 {_f(p.get('port_buys')):.0f} / 卖 {_f(p.get('port_sells')):.0f} · "
+				f"质量分 {_f(p.get('port_quality_score')):+.2f}（{_f(p.get('port_quality_trades')):.0f}笔） · "
 				f"参与 {stats.get('traded', 0)} 只 / 全市场 {stats['n']} 只 · 持仓 {stats['held']}"
 			)
 			return

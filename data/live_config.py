@@ -61,7 +61,8 @@ BUILTIN_PROFILES: Dict[str, dict] = {
 DEFAULT_PROFILE: dict = {"mode": "perstock", "fee_buy_bps": 0.0, "fee_sell_bps": 0.0}
 
 VALID_MODES = ("perstock", "portfolio")
-_PROFILE_KEYS = ("mode", "n_slots", "fee_buy_bps", "fee_sell_bps", "sizing_mode")
+_PROFILE_KEYS = ("mode", "n_slots", "fee_buy_bps", "fee_sell_bps", "sizing_mode",
+                 "age_gate")
 
 
 def default_profile(series: str) -> dict:

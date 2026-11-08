@@ -26,6 +26,7 @@ from PPOFramework.kline_model.predict_registry import (
 	available_baseline_model_keys,
 	available_ppo_model_keys,
 	available_ppo_model_versions,
+	available_quality_model_keys,
 	available_scanned_model_keys,
 	normalize_ppo_model_key,
 	ppo_model_label,
@@ -35,6 +36,7 @@ from PPOFramework.kline_model.predict_registry import (
 from AshareData.utils.log_util import get_logger
 from env_setting import pick_device
 from Lushan.pipelines.data import STATE_SEQ_LEN
+from Lushan.pipelines.trade_quality import trade_quality_scores
 
 logger = get_logger("Lushan.pipelines.predict")
 
@@ -50,6 +52,11 @@ def available_machine_baseline_keys() -> list[str]:
 def available_machine_scanned_keys() -> list[str]:
 	"""models/ 目录扫描发现的模型（实盘工具栏「目前」源）。"""
 	return available_scanned_model_keys()
+
+
+def available_machine_quality_keys() -> list[str]:
+	"""交易审美分系列（params 带 trade_score_coef>0，ts2/tso 目录）。"""
+	return available_quality_model_keys()
 
 
 def available_machine_single_stock_keys() -> list[str]:
@@ -542,6 +549,9 @@ def run_live_prediction(machine, store, data, model_key: str, start_date: str, e
 						"position": int(op.get("position_after", 0)),
 					})
 
+				# 每笔平仓交易结算质量分（形状分−持有桶中心，与训练 reward 同公式）
+				q_total, q_n = trade_quality_scores(history)
+
 				stock_records[code] = {
 					"name": name,
 					"position": int(final_state.get("position", 0)),
@@ -552,6 +562,8 @@ def run_live_prediction(machine, store, data, model_key: str, start_date: str, e
 					"last_action": last_op.get("action", "observe"),
 					"last_action_probs": {k: float(v) for k, v in last_probs.items()},
 					"last_step_return": float(last_op.get("step_return", 0.0)),
+					"quality_score": q_total,
+					"quality_trades": q_n,
 					"carry_state": new_carry,
 					"history": history,
 				}
@@ -665,6 +677,7 @@ def _portfolio_ledger_to_records(ledger: dict, data,
 			s["history"].append({
 				"date": date_str, "date_int": int(date_int), "action": act,
 				"nav": float(s["nav"]), "position": 1 if s["held"] else 0,
+				"di": int(di),
 			})
 
 	# 全市场：末决策日有信号的票即使从未参与组合也要出记录（归零账户 + 原始信号）。
@@ -736,6 +749,9 @@ def _portfolio_ledger_to_records(ledger: dict, data,
 				   if first_int is None or int(h.get("date_int") or 0) < first_int]
 			records[code]["history"] = old + s["history"]
 			records[code]["trade_count"] = int(p.get("trade_count") or 0) + int(s["count"])
+		q_total, q_n = trade_quality_scores(records[code]["history"])
+		records[code]["quality_score"] = q_total
+		records[code]["quality_trades"] = q_n
 	return records
 
 
@@ -811,6 +827,10 @@ def run_live_prediction_portfolio(machine, store, data, model_key: str,
 	summary = _sanitize_portfolio_summary(result.get("summary") or {})
 	records = _portfolio_ledger_to_records(
 		ledger, data, prev=prev_records if initial_book else None)
+	_port_q = sum(float(r.get("quality_score") or 0.0) for r in records.values())
+	_port_n = sum(int(r.get("quality_trades") or 0) for r in records.values())
+	summary["port_quality_score"] = _port_q
+	summary["port_quality_trades"] = _port_n
 	extra_meta = {
 		"mode": "portfolio",
 		"portfolio": summary,

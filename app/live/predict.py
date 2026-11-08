@@ -15,6 +15,9 @@ from Lushan.pipelines.predict import (
 logger = get_logger("Lushan.live.predict")
 
 
+AGE_TABLE_DIR = "/data/TradingMan/PPOFramework/kline_model/models/age_baseline_hotpool/age_table"
+
+
 class LivePredictMixin:
 	"""实盘更新：模型加载 / 预测 worker / 进度队列 / 结果落库。"""
 
@@ -96,7 +99,7 @@ class LivePredictMixin:
 			msg += (f"\n口径: 单票资金 · "
 					f"费 {profile.get('fee_buy_bps', 0)}/{profile.get('fee_sell_bps', 0)}bps"
 					f"（每票独立账户）")
-		msg += "\n\n预测约5000只股票，需要一些时间。"
+		msg += ("\nage gate: 开（龄表门控，出池超龄禁买）" if int(profile.get("age_gate") or 0) else "") + "\n\n预测约5000只股票，需要一些时间。"
 		chosen = ask_date_range(self.app.root, "实盘预测", msg,
 								default_start=default_start, default_end=default_end)
 		if not chosen:
@@ -154,7 +157,7 @@ class LivePredictMixin:
 			dev = self.app.machine.inference_config.device
 			# 基线 tab → 从 baseline_models 档案加载（不读 /data）
 			model_source = "baseline" if self._model_source == "基线" else "scanned"
-			self.app.machine.get_predictor(model_key, device=dev, source=model_source)
+			_pred = self.app.machine.get_predictor(model_key, device=dev, source=model_source); _ag = int(profile.get("age_gate") or 0); _pred.params.update({"age_gate_val": _ag, "age_max": int(profile.get("age_max") or 30), "age_table_dir": str(profile.get("age_table_dir") or AGE_TABLE_DIR)} if _ag else {"age_gate_val": 0})
 		except Exception as exc:
 			self._reset_prediction_state()
 			self._term_write(f"[ERROR] 模型加载失败: {exc}", "fail")

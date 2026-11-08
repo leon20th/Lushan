@@ -159,9 +159,10 @@ class KlineBootCampApp:
 		from Lushan.ui.theme import CTkColors, FONT_FAMILY
 		from Lushan.app.training import TrainingTab
 		from Lushan.app.live import LiveTab
+		from Lushan.app.live_quality import QualityTab
 
 		# --- Chrome-style tab bar ---
-		self._tab_names = ["实盘", "训练"]
+		self._tab_names = ["实盘", "训练", "质量分"]
 		self._current_tab = "实盘"
 		self._tab_buttons = {}
 		self._tab_views = {}
@@ -204,9 +205,11 @@ class KlineBootCampApp:
 
 		self.live_tab_view = self._tab_views["实盘"]
 		self.training_tab_view = self._tab_views["训练"]
+		self.quality_tab_view = self._tab_views["质量分"]
 
 		self.training_tab = TrainingTab(self.training_tab_view, self)
 		self.live_tab = LiveTab(self.live_tab_view, self)
+		self.quality_tab = QualityTab(self.quality_tab_view, self)
 
 		# Show initial tab.
 		self._tab_views["实盘"].pack(fill="both", expand=True)

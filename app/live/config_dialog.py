@@ -29,15 +29,16 @@ VIS_PAGE_SIZE = 12   # 系列可见性勾选名单每页个数（6 行 × 2 列�
 
 
 def open_live_config_dialog(parent, live_config, all_series, on_saved=None, store=None,
-                            current_series=None, baseline_series=None):
+                            current_series=None, baseline_series=None, title="实盘详细配置"):
     """打开详细配置面板。all_series=扫描目录（models/）系列；baseline_series=基线档案
     （baseline_models/）系列（两个 tab 分开展示，勾选合并保存）；on_saved=保存后回调；
     store=LiveTradingStore（保存时若口径变更，提示清空该系列历史实盘记录）；
-    current_series=实盘页当前选中的系列（面板默认选中它并载入其在用口径）。"""
-    # 高度传小值：真实高度在 finalize 时按内容需求高自适应（fit 取 max(内容高, 此值)）。
-    dialog, card = create_styled_dialog(parent, title="实盘详细配置", width=820, height=300)
+    current_series=实盘页当前选中的系列（面板默认选中它并载入其在用口径）。
+    title=面板标题（质量分 tab 传入自己的标题，与实盘分开）。"""
+    # 高度传小值：真实高度在 finalize 时按内容需求高自适应（fit 取 max(内容高,此值)）。
+    dialog, card = create_styled_dialog(parent, title=title, width=820, height=300)
 
-    ctk.CTkLabel(card, text="实盘详细配置", fg_color=CTkColors.CARD_BG,
+    ctk.CTkLabel(card, text=title, fg_color=CTkColors.CARD_BG,
                  text_color=CTkColors.TEXT, font=(FONT_FAMILY, 16, "bold")) \
         .pack(anchor="w", padx=24, pady=(18, 2))
     ctk.CTkLabel(card,
