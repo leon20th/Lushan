@@ -256,10 +256,10 @@ class LiveFiltersMixin:
 	def _open_stock_filter(self):
 		"""Open stock picker dialog to filter the live table."""
 		# Build search records from current stock list.
-		if not self._current_model_key or not self.store.has_model(self._current_model_key):
+		if not self._current_model_key or not self.store.has_model(self._record_key()):
 			show_alert(self.app.root, "无数据", "当前没有实盘数据，请先更新实盘。", level="warn")
 			return
-		stocks = self.store.stock_records(self._current_model_key)
+		stocks = self.store.stock_records(self._record_key())
 		all_codes = list(stocks.keys())
 		stock_records = self.data.list_stock_search_records(all_codes)
 

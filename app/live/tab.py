@@ -9,6 +9,7 @@ from tkinter import BOTH, LEFT, RIGHT, TOP, X, StringVar
 import customtkinter as ctk
 from typing import Any, Dict, Optional
 
+from Lushan.data.live_config import LIVE_MODE_CONT, LIVE_MODE_FLAT
 from Lushan.data.manager import DataManager
 from Lushan.ui.theme import CTkColors, FONT_FAMILY
 from Lushan.ui.dialogs import (
@@ -64,6 +65,8 @@ class LiveTab(LiveSidebarMixin, LiveTableMixin, LiveFiltersMixin, LiveTableMenuM
 		self._cat_buttons: Dict[str, dict] = {}  # cat_id -> {frame, label, del_btn}
 		# 模型来源 tab：「全部」=扫描目录 /「基线」=baseline_models（记住上次选择）。
 		self._model_source: str = self.live_config.last_source() if self.live_config is not None else "全部"
+		# 实盘模式：「连续实盘」=账户跨日连续（默认）/「空仓模式」=每天空仓起始、收益不计。
+		self._live_mode: str = self.live_config.last_live_mode() if self.live_config is not None else LIVE_MODE_CONT
 		self._menu_popup: Optional[ctk.CTkFrame] = None   # 工具栏「菜单」窗口内浮层
 		self._menu_click_bind: Optional[str] = None
 		self._menu_esc_bind: Optional[str] = None
@@ -83,6 +86,15 @@ class LiveTab(LiveSidebarMixin, LiveTableMixin, LiveFiltersMixin, LiveTableMenuM
 		toolbar = ctk.CTkFrame(self.parent, fg_color=CTkColors.TOPBAR_BG, height=52)
 		toolbar.pack(side=TOP, fill=X, pady=(8, 6))
 		toolbar.pack_propagate(False)
+
+		# 实盘模式单按钮循环切换（连续实盘 ⇄ 空仓模式）：点击即切模式换 store 桶重载展示；
+		# 空仓模式用主色高亮提醒非默认状态（每天空仓起始，收益/净值不计）。
+		self.btn_mode = ctk.CTkButton(
+			toolbar, text=self._live_mode, width=84, height=30, corner_radius=8,
+			border_width=0, font=(FONT_FAMILY, 11, "bold"),
+			command=self._on_mode_toggled)
+		self.btn_mode.pack(side=LEFT, padx=(16, 6))
+		self._sync_mode_button()
 
 		# 模型来源切换：「全部」= models/ 扫描目录 ·「基线」= baseline_models 档案。
 		# 用两枚独立胶囊而非 CTkSegmentedButton：后者用 fg_color 填段间圆角，默认值是
@@ -356,6 +368,33 @@ class LiveTab(LiveSidebarMixin, LiveTableMixin, LiveFiltersMixin, LiveTableMenuM
 		self.version_var.set("")
 		self._load_default_model()
 
+	def _on_mode_toggled(self):
+		"""切换实盘模式（连续实盘 ⇄ 空仓模式）：换 store 桶重载数据展示。
+
+		两模式数据完全独立（各自历史/桶 ::flat）；更新实盘按当前模式落对应桶。"""
+		if self._prediction_running:
+			show_alert(self.app.root, "预测运行中", "请先终止/等待实盘更新完成后再切换模式。", level="warn")
+			return
+		self._live_mode = LIVE_MODE_FLAT if self._live_mode == LIVE_MODE_CONT else LIVE_MODE_CONT
+		self.live_config.set_last_live_mode(self._live_mode)
+		self.live_config.save()
+		self._sync_mode_button()
+		self._load_default_model()
+
+	def _sync_mode_button(self):
+		"""模式按钮：文本=当前模式；空仓模式高亮主色提醒收益不计。"""
+		flat = self._live_mode == LIVE_MODE_FLAT
+		self.btn_mode.configure(
+			text=self._live_mode,
+			fg_color=CTkColors.BTN_PRIMARY_BG if flat else CTkColors.CARD_ALT_BG,
+			hover_color=CTkColors.BTN_PRIMARY_HOVER if flat else CTkColors.CARD_BG,
+			text_color=CTkColors.BTN_PRIMARY_TEXT if flat else CTkColors.TEXT)
+
+	def _record_key(self, model_key: str = None) -> str:
+		"""当前模式的 store 桶键：空仓模式独立桶（::flat），与连续实盘互不覆盖。"""
+		key = model_key or self._current_model_key or self.app.machine.model_key or ""
+		return f"{key}::flat" if self._live_mode == LIVE_MODE_FLAT else key
+
 	def _persist_model_selection(self):
 		"""记住当前系列:版本（落盘）；下次刷新/重开默认恢复。"""
 		series, version = self.series_var.get(), self.version_var.get()
@@ -383,14 +422,21 @@ class LiveTab(LiveSidebarMixin, LiveTableMixin, LiveFiltersMixin, LiveTableMenuM
 		self._refresh_stats_strip()
 
 	def _refresh_stats_strip(self):
-		"""更新快照统计条：资金池口径显示组合账本统计，单票资金显示逐票快照统计。"""
-		key = self._current_model_key
+		"""更新快照统计条：空仓模式只报记录侧计数（账户信息隐藏）；
+		资金池口径显示组合账本统计，单票资金显示逐票快照统计。"""
+		key = self._record_key()
 		if not key or not self.store.has_model(key):
 			self._stats_var.set("尚无实盘数据 — 点击右上角「更新实盘」用当前模型生成。")
 			return
 		stats = compute_snapshot_stats(self.store.stock_records(key))
 		if not stats["n"]:
 			self._stats_var.set("尚无实盘数据。")
+			return
+		if self._live_mode == LIVE_MODE_FLAT:
+			# 空仓模式：收益/净值不计（置0/空），账户信息隐藏，只报记录侧计数。
+			self._stats_var.set(
+				f"空仓模式（每天空仓起始，收益不计）· 快照 {stats['latest']} · 股票 {stats['n']} · "
+				f"持仓 {stats['held']} · 最新日买 {stats['buys']} / 卖 {stats['sells']}")
 			return
 		meta = self.store.model_meta(key)
 		if str(meta.get("mode") or "") == "portfolio":
@@ -454,7 +500,7 @@ class LiveTab(LiveSidebarMixin, LiveTableMixin, LiveFiltersMixin, LiveTableMenuM
 
 	def _open_detail_for_stock(self, code: str):
 		"""Open detail view and select a specific stock."""
-		if not self._current_model_key or not self.store.has_model(self._current_model_key):
+		if not self._current_model_key or not self.store.has_model(self._record_key()):
 			show_alert(self.app.root, "无数据", "当前没有实盘数据，请先更新实盘。", level="warn")
 			return
 
@@ -465,7 +511,7 @@ class LiveTab(LiveSidebarMixin, LiveTableMixin, LiveFiltersMixin, LiveTableMenuM
 		detail = LiveDetailView(
 			self.parent, self.app,
 			store=self.store,
-			model_key=self._current_model_key,
+			model_key=self._record_key(),
 			chart_theme_key=current_chart_theme_key(),
 			on_back=self._on_detail_back,
 			initial_code=code,

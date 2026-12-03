@@ -36,25 +36,37 @@ MARKET_DATA_SCRIPTS = [
 ]
 
 
-def update_market_data(project_root: str, python_bin: str, cancel_event, on_line):
+def update_market_data(project_root: str, python_bin: str, cancel_event, on_line,
+					   c1430: bool = False):
 	"""按序执行 MARKET_DATA_SCRIPTS，输出经 *on_line(text, tag="")* 回显。
 
 	tag: "header" / "ok" / "fail"（与终端配色一致）。取消时 kill 当前子进程并返回；
 	脚本失败（非 0 退出）时打印 [FAIL] 并停止后续脚本。
+	c1430=True（盘中 14:30~15:00）：改走轻量盘中链 [m15 --c1430 → update_c1430]，
+	只更新今天 1430 快照所需（m15 今日 bar + kline/kline_1430 今天行），不跑全量。
 	"""
-	total = len(MARKET_DATA_SCRIPTS)
-	for idx, rel_path in enumerate(MARKET_DATA_SCRIPTS, 1):
+	if c1430:
+		steps = [
+			("m15 盘中（今日→1430）", [python_bin, "-u",
+				"AshareData/datautils/kline_scripts/m15/update_m15.py", "--c1430"]),
+			("c1430 今日行增量", [python_bin, "-u",
+				"AshareData/datautils/dataloaders/feature_build/update_c1430.py"]),
+		]
+	else:
+		steps = [(rel, ["bash", rel]) for rel in MARKET_DATA_SCRIPTS]
+	total = len(steps)
+	for idx, (label, cmd) in enumerate(steps, 1):
 		if cancel_event.is_set():
 			return
-		on_line(f"[{idx}/{total}] {rel_path}", "header")
+		on_line(f"[{idx}/{total}] {label}", "header")
 
-		script = os.path.join(project_root, rel_path)
-		if not os.path.isfile(script):
+		script = os.path.join(project_root, cmd[-1])
+		if cmd[0] == "bash" and not os.path.isfile(script):
 			on_line(f"  [SKIP] 文件不存在: {script}", "fail")
 			continue
 
 		proc = subprocess.Popen(
-			["bash", script],
+			cmd,
 			stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
 			cwd=project_root,
 			env={**os.environ, "PYTHON_BIN": python_bin})
@@ -76,7 +88,7 @@ def update_market_data(project_root: str, python_bin: str, cancel_event, on_line
 			proc.wait()
 			raise
 		if proc.returncode == 0:
-			on_line(f"  [OK] {rel_path}", "ok")
+			on_line(f"  [OK] {label}", "ok")
 		else:
 			on_line(f"  [FAIL] exit code {proc.returncode}", "fail")
 			return

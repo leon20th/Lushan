@@ -30,9 +30,10 @@ class QualityTab(LiveTab):
 
 	def _build_ui(self):
 		super()._build_ui()
-		# 隐藏「全部/基线」来源切换：本 tab 只列质量分系列（detail-back 重建后同样生效）。
+		# 隐藏「全部/基线」来源切换与实盘模式切换：本 tab 只列质量分系列、固定连续实盘。
 		try:
 			self.source_seg.pack_forget()
+			self.btn_mode.pack_forget()
 		except Exception:
 			pass
 

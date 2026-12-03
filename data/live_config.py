@@ -61,6 +61,13 @@ BUILTIN_PROFILES: Dict[str, dict] = {
 DEFAULT_PROFILE: dict = {"mode": "perstock", "fee_buy_bps": 0.0, "fee_sell_bps": 0.0}
 
 VALID_MODES = ("perstock", "portfolio")
+
+# 实盘模式（工具栏单按钮循环切换）：
+#   连续实盘 = 账户跨日连续（持仓/净值承接，默认）
+#   空仓模式 = 每日空仓起始、不承接前日；收益/净值类一律按 0 记
+LIVE_MODE_CONT = "连续实盘"
+LIVE_MODE_FLAT = "空仓模式"
+LIVE_MODES = (LIVE_MODE_CONT, LIVE_MODE_FLAT)
 _PROFILE_KEYS = ("mode", "n_slots", "fee_buy_bps", "fee_sell_bps", "sizing_mode",
                  "age_gate")
 
@@ -218,6 +225,15 @@ class LiveConfigStore:
     def set_last_source(self, source: str):
         """记住模型来源 tab。不落盘，调用方 save()。"""
         self.data["last_source"] = source
+
+    def last_live_mode(self) -> str:
+        """实盘页最近一次的实盘模式（「连续实盘」/「空仓模式」）。"""
+        raw = str(self.data.get("last_live_mode") or "")
+        return raw if raw in LIVE_MODES else LIVE_MODE_CONT
+
+    def set_last_live_mode(self, mode: str):
+        """记住实盘模式。不落盘，调用方 save()。"""
+        self.data["last_live_mode"] = mode
 
     # ---- 实盘口径 ----
     def profile(self, series: str) -> dict:

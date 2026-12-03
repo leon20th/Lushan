@@ -304,6 +304,7 @@ class MachineAssistant:
 	def rollout_range(self, start_date: str, end_date: str, carries: Optional[dict] = None,
 					  model_key: Optional[str] = None, cancel_event=None, on_day=None,
 					  fee_buy_bps: float = 0.0, fee_sell_bps: float = 0.0,
+					  c1430: bool = False,
 					  source: str = "scanned") -> dict:
 		"""实盘增量 rollout：一次回放 [start_date, end_date]（trainer eval 内核）。
 
@@ -317,7 +318,8 @@ class MachineAssistant:
 		try:
 			return predictor.rollout(start_date, end_date, carries=carries,
 									 cancel_event=cancel_event, on_day=on_day,
-									 fee_buy_bps=fee_buy_bps, fee_sell_bps=fee_sell_bps)
+									 fee_buy_bps=fee_buy_bps, fee_sell_bps=fee_sell_bps,
+									 use_c1430=c1430)
 		finally:
 			release_gpu_cache()
 
@@ -325,6 +327,7 @@ class MachineAssistant:
 					  fee_buy_bps: float = 2.5, fee_sell_bps: float = 12.5,
 					  sizing_mode: str = "cash_over_rem", initial_book=None,
 					  model_key: Optional[str] = None, cancel_event=None, on_day=None,
+					  c1430: bool = False,
 					  source: str = "scanned") -> dict:
 		"""组合口径回放（loader 线 LoaderPPO.rollout_portfolio；trainer 同一账本）。"""
 		predictor = self.get_predictor(model_key or self._model_key, self.inference_config.device,
@@ -335,7 +338,8 @@ class MachineAssistant:
 			return predictor.rollout_portfolio(start_date, end_date, n_slots=n_slots,
 											   fee_buy_bps=fee_buy_bps, fee_sell_bps=fee_sell_bps,
 											   sizing_mode=sizing_mode, initial_book=initial_book,
-											   cancel_event=cancel_event, on_day=on_day)
+										   cancel_event=cancel_event, on_day=on_day,
+										   use_c1430=c1430)
 		finally:
 			release_gpu_cache()
 
@@ -403,6 +407,7 @@ def run_live_prediction(machine, store, data, model_key: str, start_date: str, e
 					cancel_event: Optional[threading.Event] = None,
 					progress_queue: Optional[queue.Queue] = None,
 						fee_buy_bps: float = 0.0, fee_sell_bps: float = 0.0,
+						c1430: bool = False,
 						source: str = "scanned") -> tuple:
 	"""Run PPO prediction for the date range [start_date, end_date].
 
@@ -488,7 +493,7 @@ def run_live_prediction(machine, store, data, model_key: str, start_date: str, e
 	results = machine.rollout_range(
 		start_date=start_date, end_date=end_date, carries=carries,
 		model_key=model_key, cancel_event=cancel_event, on_day=_on_day,
-		fee_buy_bps=fee_buy_bps, fee_sell_bps=fee_sell_bps, source=source)
+		fee_buy_bps=fee_buy_bps, fee_sell_bps=fee_sell_bps, c1430=c1430, source=source)
 	if not results:
 		raise RuntimeError(
 			f"截止 {end_date} 无可用股票数据（数据最新日期可能早于该日），请先更新行情数据")
@@ -762,6 +767,7 @@ def run_live_prediction_portfolio(machine, store, data, model_key: str,
 								  sizing_mode: str = "cash_over_rem",
 								  cancel_event: Optional[threading.Event] = None,
 								  progress_queue: Optional[queue.Queue] = None,
+								  c1430: bool = False,
 				  source: str = "scanned"):
 	"""组合口径实盘回放（run_eval_portfolio 同一账本）→ (records, seq_len, extra_meta)。
 
@@ -820,7 +826,7 @@ def run_live_prediction_portfolio(machine, store, data, model_key: str,
 		fee_sell_bps=float(fee_sell_bps), sizing_mode=str(sizing_mode),
 		initial_book=initial_book,
 		model_key=model_key, cancel_event=cancel_event,
-		source=source,
+		c1430=c1430, source=source,
 		on_day=(lambda done, total: progress_queue.put(
 			("status", f"组合回放 {done}/{total}"))))
 	ledger = result.get("ledger") or {}
@@ -838,6 +844,7 @@ def run_live_prediction_portfolio(machine, store, data, model_key: str,
 		"fee_buy_bps": float(fee_buy_bps),
 		"fee_sell_bps": float(fee_sell_bps),
 		"sizing_mode": str(sizing_mode),
+		"c1430": bool(c1430),
 	}
 	be = ledger.get("book_end") or {}
 	if be and not ledger.get("cancelled"):
@@ -865,3 +872,106 @@ def run_live_prediction_portfolio(machine, store, data, model_key: str,
 			f"{float(summary.get('port_final_nav') or 1.0):.4f} | 超额 "
 			f"{float(summary.get('port_excess_ret') or 0.0) * 100:+.2f}%", "ok")))
 	return records, seq_len, extra_meta
+
+
+def run_live_prediction_flat(machine, store, data, model_key: str, record_key: str,
+							 start_date: str, end_date: str,
+							 is_portfolio: bool = False, n_slots: int = 8,
+							 fee_buy_bps: float = 0.0, fee_sell_bps: float = 0.0,
+							 sizing_mode: str = "cash_over_rem",
+							 cancel_event: Optional[threading.Event] = None,
+							 progress_queue: Optional[queue.Queue] = None,
+							 c1430: bool = False,
+							 source: str = "scanned") -> tuple:
+	"""空仓模式回放：逐日独立（每日空仓起始、不承接前日），收益类一律按 0 记。
+
+	每天单独跑一次 rollout（perstock：carries=None；portfolio：initial_book=None）
+	取当日信号/持仓入账（history/trade_count 跨日累计，区间内旧条目替换、区间外保留）；
+	账户不跨日连续，terminal_return/nav/last_trade_return/quality_* 置 0/平价——
+	与「第二天不考虑前一天，都是按空仓算」一致。
+	"""
+	from bisect import bisect_left, bisect_right
+
+	if cancel_event is None:
+		cancel_event = threading.Event()
+	if progress_queue is None:
+		progress_queue = queue.Queue()
+	trade_dates = data.get_trade_date_list()
+	start_int = start_date.replace("-", "")
+	end_int = end_date.replace("-", "")
+	start_idx = bisect_left(trade_dates, start_int)
+	end_idx = bisect_right(trade_dates, end_int)
+	gap_days = max(0, end_idx - start_idx)
+	seq_len = STATE_SEQ_LEN + max(0, gap_days - 1)
+	days = [int_to_datestr(int(d)) for d in trade_dates[start_idx:end_idx]]
+	progress_queue.put(("log", (f"空仓模式回放: {start_date} ~ {end_date}  交易日={gap_days}  "
+								f"每日空仓起始、不承接前日（{'资金池' if is_portfolio else '单票资金'}口径）", "step")))
+
+	existing = store.stock_records(record_key) if store.has_model(record_key) else {}
+	records: Dict[str, dict] = {}
+	_t0 = time.time()
+
+	for i, day in enumerate(days):
+		if cancel_event.is_set():
+			break
+		progress_queue.put(("log", (f"空仓回放 {day}  ({i + 1}/{len(days)}  已用 {time.time() - _t0:.0f}s)", "")))
+		progress_queue.put(("status", f"空仓回放 {i + 1}/{len(days)}  {day}"))
+		if is_portfolio:
+			res = machine.rollout_portfolio(
+				start_date=day, end_date=day, n_slots=int(n_slots),
+				fee_buy_bps=float(fee_buy_bps), fee_sell_bps=float(fee_sell_bps),
+				sizing_mode=str(sizing_mode), initial_book=None,
+				model_key=model_key, cancel_event=cancel_event, c1430=c1430, source=source)
+			day_recs = _portfolio_ledger_to_records(res.get("ledger") or {}, data)
+			rows = [(code,
+					 [{"date": str(h.get("date") or day), "date_int": int(h.get("date_int") or 0),
+					   "action": str(h.get("action") or "observe"), "nav": 1.0,
+					   "position": int(h.get("position", 0) or 0)} for h in dr.get("history", [])],
+					 int(dr.get("position", 0) or 0), str(dr.get("last_action") or "observe"),
+					 dict(dr.get("last_action_probs") or {}), int(dr.get("trade_count", 0) or 0))
+					for code, dr in day_recs.items()]
+		else:
+			res = machine.rollout_range(
+				start_date=day, end_date=day, carries=None, model_key=model_key,
+				cancel_event=cancel_event, fee_buy_bps=float(fee_buy_bps),
+				fee_sell_bps=float(fee_sell_bps), c1430=c1430, source=source)
+			rows = []
+			for code, r in res.items():
+				ops = r.get("ops") or []
+				last_op = ops[-1] if ops else {}
+				probs = (last_op.get("raw_action_probabilities")
+						 or last_op.get("action_probabilities") or {})
+				norm_hist = [{"date": int_to_datestr(int(op.get("date") or 0)) if op.get("date") else day,
+							  "date_int": int(op.get("date") or 0),
+							  "action": str(op.get("action") or "observe"), "nav": 1.0,
+							  "position": int(op.get("position_after", 0) or 0)} for op in ops]
+				rows.append((code, norm_hist,
+							 int((r.get("final") or {}).get("position", 0) or 0),
+							 str(last_op.get("action") or "observe"),
+							 {k: float(v) for k, v in probs.items()},
+							 int((r.get("summary") or {}).get("trade_count", 0) or 0)))
+		for code, hist, pos, act, probs, ntr in rows:
+			rec = records.setdefault(code, {
+				"name": data.stock_code_to_name(code) or existing.get(code, {}).get("name", ""),
+				"position": 0, "terminal_return": 0.0, "nav": 1.0, "trade_count": 0,
+				"last_trade_return": 0.0, "last_action": "observe", "last_action_probs": {},
+				"last_step_return": 0.0, "quality_score": 0.0, "quality_trades": 0,
+				"history": []})
+			rec["position"] = pos
+			rec["last_action"] = act
+			rec["last_action_probs"] = probs
+			rec["trade_count"] += ntr
+			rec["history"].extend(hist)
+
+	if not records:
+		raise RuntimeError(f"{start_date}~{end_date} 无可用交易日/股票数据，未更新")
+	# 合并旧桶：区间内旧条目替换、区间外保留（与连续实盘同口径）；trade_count 累计。
+	start_int_val, end_int_val = int(start_int), int(end_int)
+	for code, rec in records.items():
+		prev = existing.get(code, {})
+		old = [h for h in prev.get("history", [])
+			   if int(h.get("date_int") or 0) < start_int_val
+			   or int(h.get("date_int") or 0) > end_int_val]
+		rec["history"] = old + rec["history"]
+		rec["trade_count"] = int(prev.get("trade_count") or 0) + rec["trade_count"]
+	return records, seq_len

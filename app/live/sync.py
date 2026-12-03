@@ -39,14 +39,14 @@ class LiveSyncMixin:
 		# --- collect full-prefix stock codes ---
 		full_codes: list[str] = []
 		if cat_id == "__all__":
-			if not self._current_model_key or not self.store.has_model(self._current_model_key):
+			if not self._current_model_key or not self.store.has_model(self._record_key()):
 				show_alert(self.app.root, "无数据", "当前没有实盘数据。", level="warn")
 				return
 			# Preserve table display order.
 			if self._all_rows:
 				full_codes = [r["code"] for r in self._all_rows if "code" in r]
 			else:
-				full_codes = list(self.store.stock_records(self._current_model_key).keys())
+				full_codes = list(self.store.stock_records(self._record_key()).keys())
 		elif cat_id in ("__up__", "__down__"):
 			direction = "up" if cat_id == "__up__" else "down"
 			norm_codes = self._get_limit_codes(direction)
@@ -54,8 +54,8 @@ class LiveSyncMixin:
 				show_alert(self.app.root, "无数据", f"「{cat_label}」没有股票。", level="warn")
 				return
 			# Map normalized codes back to full-prefix codes, preserving order.
-			if self._current_model_key and self.store.has_model(self._current_model_key):
-				all_stocks = self.store.stock_records(self._current_model_key)
+			if self._current_model_key and self.store.has_model(self._record_key()):
+				all_stocks = self.store.stock_records(self._record_key())
 				code_map = {_normalize_code(c): c for c in all_stocks}
 				full_codes = [code_map[nc] for nc in norm_codes if nc in code_map]
 			else:

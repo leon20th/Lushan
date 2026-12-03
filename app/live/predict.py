@@ -6,11 +6,13 @@ import queue
 import sys
 import threading
 
+from Lushan.data.live_config import LIVE_MODE_FLAT
 from Lushan.ui.dialogs import (
 	show_alert, ask_date_range, ask_yes_no)
 from AshareData.utils.log_util import get_logger
 from Lushan.pipelines.predict import (
-	int_to_datestr, run_live_prediction, run_live_prediction_portfolio)
+	int_to_datestr, run_live_prediction, run_live_prediction_flat,
+	run_live_prediction_portfolio)
 
 logger = get_logger("Lushan.live.predict")
 
@@ -31,8 +33,13 @@ class LivePredictMixin:
 		def _task(cancel_event, term_write):
 			from env_setting import ROOT
 			from Lushan.pipelines.data import update_market_data
+			from AshareData.utils.exchanges_utils.a_open import is_c1430_window
+			_c1430 = is_c1430_window()
+			if _c1430:
+				term_write("盘中 1430 模式：m15(今日→1430) + c1430 今日行增量", "header")
 			update_market_data(project_root=ROOT, python_bin=sys.executable,
-							   cancel_event=cancel_event, on_line=term_write)
+								   cancel_event=cancel_event, on_line=term_write,
+								   c1430=_c1430)
 
 		def _on_done(_result):
 			self._market_runner.finish()
@@ -63,15 +70,23 @@ class LivePredictMixin:
 		_src = model_source or self._model_source
 		profile = _cfg.profile(model_key)
 		is_portfolio = str(profile.get("mode")) == "portfolio"
+		flat = self._live_mode == LIVE_MODE_FLAT
+		store_key = self._record_key(model_key)   # 按模式落库：空仓模式独立桶（::flat）
 		meta = self.data.get_dataset_meta()
 		if not meta or not meta.get("latest_date"):
 			show_alert(self.app.root, "无数据", "未找到 _meta.json，请先构建 uniform 数据。", level="warn")
 			return
 
 		latest_date = str(meta["latest_date"])[:10]
+		# 盘中 1430 模式（2026-12-03）：14:30~15:00 且今天是交易日 ⇒ 目标日=今天、
+		# c1430 特征（决策行取今天 14:30 快照）、日期标注 (1430)。
+		from datetime import datetime as _dt
+		from AshareData.utils.exchanges_utils.a_open import is_c1430_window
+		c1430 = is_c1430_window()
+		end_ref = _dt.now().strftime("%Y-%m-%d") if c1430 else latest_date
 		trade_dates = self.data.get_trade_date_list()
-		old_date = self.store.dataset_latest_date(model_key)
-		has_history = bool(old_date and self.store.has_model(model_key))
+		old_date = self.store.dataset_latest_date(store_key)
+		has_history = bool(old_date and self.store.has_model(store_key))
 
 		# Compute default start/end dates.
 		if has_history:
@@ -79,15 +94,19 @@ class LivePredictMixin:
 			idx = bisect_right(trade_dates, old_date_int)
 			default_start = int_to_datestr(int(trade_dates[idx])) if idx < len(trade_dates) else latest_date
 		else:
-			end_idx = bisect_right(trade_dates, latest_date.replace("-", ""))
-			start_idx = max(0, end_idx - 30)
-			default_start = int_to_datestr(int(trade_dates[start_idx])) if start_idx < len(trade_dates) else latest_date
-		default_end = latest_date
+				end_idx = bisect_right(trade_dates, end_ref.replace("-", ""))
+				start_idx = max(0, end_idx - 30)
+				default_start = int_to_datestr(int(trade_dates[start_idx])) if start_idx < len(trade_dates) else end_ref
+		default_end = end_ref
 		# Clamp: start must not exceed end.
 		if default_start > default_end:
 			default_start = default_end
 
 		msg = f"模型: {model_key}"
+		if c1430:
+			msg += "\n口径: 盘中 1430（决策行=今天 14:30 快照；日期标注 1430）"
+		msg += (f"\n模式: {self._live_mode}（每天空仓起始、不承接前日；收益/净值不计）" if flat
+				else f"\n模式: {self._live_mode}")
 		if has_history:
 			msg += f"\n上次更新: {old_date}"
 			msg += f"\n默认区间: {default_start} ~ {default_end}（上次之后的交易日）"
@@ -140,9 +159,9 @@ class LivePredictMixin:
 							   f"截止日期不能早于 {old_date}（上次更新日期），否则会导致上下文对不上。",
 							   level="warn")
 					return
-			elif has_history and old_date >= latest_date:
+			elif has_history and old_date >= end_ref:
 				show_alert(self.app.root, "已是最新",
-						   f"数据已是最新 ({latest_date})，无需更新。", level="info")
+						   f"数据已是最新 ({end_ref})，无需更新。", level="info")
 				return
 
 		# ── Step 1: pre-load the model ON THE MAIN THREAD ──────────────
@@ -182,7 +201,22 @@ class LivePredictMixin:
 		def _worker():
 			try:
 				model_source = "baseline" if _src == "基线" else "scanned"
-				if is_portfolio:
+				if flat:
+					# 空仓模式：逐日独立（每日空仓起始、不承接），按当前口径每日重放。
+					records, sl = run_live_prediction_flat(
+						self.app.machine, self.store, self.data,
+						model_key, store_key, start_date, end_date,
+						is_portfolio=is_portfolio,
+						n_slots=int(profile.get("n_slots") or 8),
+						fee_buy_bps=float(profile.get("fee_buy_bps") or 0.0),
+						fee_sell_bps=float(profile.get("fee_sell_bps") or 0.0),
+						sizing_mode=str(profile.get("sizing_mode") or "cash_over_rem"),
+						cancel_event=cancel_event,
+						progress_queue=progress_queue,
+						c1430=c1430,
+						source=model_source)
+					extra = {"mode": "flat"}
+				elif is_portfolio:
 					records, sl, extra = run_live_prediction_portfolio(
 						self.app.machine, self.store, self.data,
 						model_key, start_date, end_date,
@@ -192,6 +226,7 @@ class LivePredictMixin:
 						sizing_mode=str(profile.get("sizing_mode") or "cash_over_rem"),
 						cancel_event=cancel_event,
 						progress_queue=progress_queue,
+						c1430=c1430,
 						source=model_source)
 				else:
 					records, sl = run_live_prediction(
@@ -201,13 +236,16 @@ class LivePredictMixin:
 						progress_queue=progress_queue,
 						fee_buy_bps=float(profile.get("fee_buy_bps") or 0.0),
 						fee_sell_bps=float(profile.get("fee_sell_bps") or 0.0),
+						c1430=c1430,
 						source=model_source)
 					extra = None
+				if c1430:
+					extra = {**(extra or {}), "c1430": True}
 				# 任务终态必须完备：done / cancelled / error 恰好到达其一（缺失⇔ UI 卡死）。
 				if cancel_event.is_set():
 					progress_queue.put(("cancelled", None))
 				else:
-					progress_queue.put(("done", (model_key, end_date, records, sl, extra)))
+					progress_queue.put(("done", (model_key, end_date, records, sl, extra, store_key)))
 			except Exception as exc:
 				# 取消过程中出现的异常不作为失败上报（细节仍写终端），终态归入 cancelled。
 				if cancel_event.is_set():
@@ -220,24 +258,25 @@ class LivePredictMixin:
 		self._drain_prediction_progress()
 
 	def _on_clear_records_clicked(self):
-		"""清空当前模型桶的实盘记录；下次「更新实盘」回到默认最近 30 天区间。"""
+		"""清空当前模式桶的实盘记录；下次「更新实盘」回到默认最近 30 天区间。"""
 		model_key = self._current_model_key or self.app.machine.model_key
+		store_key = self._record_key(model_key)
 		if self._prediction_running:
 			show_alert(self.app.root, "预测运行中", "请先终止/等待实盘更新完成后再清空。", level="warn")
 			return
-		if not any(str(k).partition(":")[0] == str(model_key).partition(":")[0]
-				   for k in self.store.model_keys()):
-			show_alert(self.app.root, "无实盘记录", f"{model_key} 尚无实盘记录可清空。", level="info")
+		if not self.store.has_model(store_key):
+			show_alert(self.app.root, "无实盘记录",
+						   f"{model_key}（{self._live_mode}）尚无实盘记录可清空。", level="info")
 			return
 		if not ask_yes_no(self.app.root, "清空实盘记录",
-						f"将删除 {model_key} 的全部实盘记录（历史与持仓快照），不可恢复。\n"
+						f"将删除 {model_key}（{self._live_mode}）的全部实盘记录（历史与持仓快照），不可恢复。\n"
 						f"清空后下次「更新实盘」默认区间重置为最近 30 个交易日。",
 						ok_text="清空", cancel_text="取消"):
 			return
-		if self.store.clear_model(model_key):
-			self.status_var.set(f"已清空 {model_key} 的实盘记录")
+		if self.store.clear_model(store_key):
+			self.status_var.set(f"已清空 {model_key}（{self._live_mode}）的实盘记录")
 		else:
-			self.status_var.set(f"{model_key} 无单独桶（未删除任何记录）")
+			self.status_var.set(f"{model_key}（{self._live_mode}）无单独桶（未删除任何记录）")
 		self._populate_treeview()
 		self._refresh_stats_strip()
 
@@ -257,9 +296,9 @@ class LivePredictMixin:
 				elif kind == "status":
 					self.status_var.set(str(data))
 				elif kind == "done":
-					mk, dt, records, sl, extra = data
+					mk, dt, records, sl, extra, store_key = data
 					self._reset_prediction_state()
-					self._on_update_done(mk, dt, records, sl, extra_meta=extra)
+					self._on_update_done(mk, dt, records, sl, extra_meta=extra, store_key=store_key)
 					return  # stop draining
 				elif kind == "cancelled":
 					self._reset_prediction_state()
@@ -281,10 +320,12 @@ class LivePredictMixin:
 		if self._prediction_running:
 			self.app.root.after(100, self._drain_prediction_progress)
 
-	def _on_update_done(self, model_key, date, stock_records, seq_len, extra_meta=None):
-		self._term_write(f"[OK] 模型 {model_key} 实盘数据已更新。日期: {date}，股票数: {len(stock_records)}", "ok")
+	def _on_update_done(self, model_key, date, stock_records, seq_len, extra_meta=None, store_key=None):
+		key = store_key or self._record_key(model_key)
+		date_disp = f"{date}(1430)" if (extra_meta or {}).get("c1430") else date
+		self._term_write(f"[OK] 模型 {model_key} 实盘数据已更新。日期: {date_disp}，股票数: {len(stock_records)}", "ok")
 		self._term_title_var.set("终端输出 — 更新完成")
-		self.store.update_model(model_key, date, stock_records, seq_len=seq_len,
+		self.store.update_model(key, date, stock_records, seq_len=seq_len,
 								extra_meta=extra_meta)
 		# Reload all caches so indexes / meta reflect the new data.
 		self.data.reload_all()
@@ -297,11 +338,11 @@ class LivePredictMixin:
 		# Refresh detail view's stock list if it's alive.
 		if hasattr(self, '_detail_view') and self._detail_view is not None:
 			try:
-				self._detail_view.refresh_stock_list(model_key)
+				self._detail_view.refresh_stock_list(key)
 			except Exception:
 				pass
 		# 涨跌停索引直接读 updown_limit.parquet（mtime 自动重载），无需重建。
 		if self._active_category in ("__up__", "__down__"):
 			self._apply_category_and_redraw()
 		show_alert(self.app.root, "更新完成",
-			f"模型 {model_key} 实盘数据已更新。\n日期: {date}\n股票数: {len(stock_records)}", level="info")
+						f"模型 {model_key} 实盘数据已更新。\n日期: {date_disp}\n股票数: {len(stock_records)}", level="info")

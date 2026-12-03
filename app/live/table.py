@@ -529,7 +529,7 @@ class LiveTableMixin:
 				self._open_detail_for_stock(code)
 
 	def _populate_treeview(self, restore_page: bool = False):
-		if not self._current_model_key or not self.store.has_model(self._current_model_key):
+		if not self._current_model_key or not self.store.has_model(self._record_key()):
 			self._table_rows = []
 			self._all_rows = []
 			self._page = 0
@@ -538,8 +538,8 @@ class LiveTableMixin:
 			self._refresh_filter_status()
 			return
 
-		stocks = self.store.stock_records(self._current_model_key)
-		latest_date = self.store.dataset_latest_date(self._current_model_key)
+		stocks = self.store.stock_records(self._record_key())
+		latest_date = self.store.dataset_latest_date(self._record_key())
 
 		# 开盘啦最近涨停归类（惰性索引；parquet 变更自动重载）。
 		kpl_hits = self.data.get_kpl_latest_hits()
