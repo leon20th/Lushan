@@ -3,13 +3,14 @@
 """Small reusable CTk helper widgets/functions."""
 
 import sys
+import tkinter as tk
 from functools import partial
 from tkinter import BOTH, LEFT, X, Y, StringVar, TkVersion
 from types import SimpleNamespace
 
 import customtkinter as ctk
 
-from Lushan.ui.theme import CTkColors, FONT_FAMILY, get_current_colors, register_theme_callback
+from Lushan.ui.theme import CTkColors, FONT_FAMILY, c, get_current_colors, register_theme_callback
 
 IS_MAC = sys.platform == "darwin"
 # <TouchpadScroll> 事件类型只在 Tk 9 存在；Tk 8.6（Linux/X11 常见）绑定会抛
@@ -154,6 +155,31 @@ def bind_resize_redraw(widget, redraw) -> None:
         redraw()
 
     widget.bind("<Configure>", _on_configure, add="+")
+
+
+def make_hpaned(parent, *, sashwidth: int = 4):
+    """统一风格横向可拖分栏：细 sash + 靠近 sash 显示双箭头光标。
+
+    左右两格用 `paned.add(child, width=..., minsize=..., sticky="nsew")` 交给调用方。
+    """
+    paned = tk.PanedWindow(
+        parent, orient=tk.HORIZONTAL, bg=c(CTkColors.BORDER_SOFT),
+        sashwidth=sashwidth, sashrelief=tk.FLAT, opaqueresize=True)
+
+    def _sash_cursor(event):
+        cursor = ""
+        for i in range(max(0, len(paned.panes()) - 1)):
+            try:
+                x, _y = paned.sash_coord(i)
+            except Exception:
+                continue
+            if abs(event.x - x) <= 6:
+                cursor = "sb_h_double_arrow"
+                break
+        paned.configure(cursor=cursor)
+
+    paned.bind("<Motion>", _sash_cursor, add="+")
+    return paned
 
 
 # ======================================================================

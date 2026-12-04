@@ -28,7 +28,7 @@ from Lushan.ui.theme import (
 	current_chart_theme_key,
 	c)
 from Lushan.ui.helpers import (
-	sync_pnl_color, wheel_bindings, wheel_units)
+	make_hpaned, sync_pnl_color, wheel_bindings, wheel_units)
 from Lushan.data.round_data import limit_state
 
 from Lushan.app.training.chart_view import ChartViewMixin
@@ -132,7 +132,7 @@ class TrainingTab(RoundFlowMixin, MachineFlowMixin, TrainingDialogsMixin, ChartV
 
 	def _build_ui(self):
 		self._build_top_bar()
-		content = ctk.CTkFrame(self.parent, fg_color=CTkColors.SHELL_BG)
+		content = make_hpaned(self.parent)
 		content.pack(side=TOP, fill=BOTH, expand=True, pady=(0, 10))
 		self._build_left_panel(content)
 		self._build_main_panel(content)
@@ -203,7 +203,7 @@ class TrainingTab(RoundFlowMixin, MachineFlowMixin, TrainingDialogsMixin, ChartV
 			parent, fg_color=CTkColors.PANEL_BG, width=320,
 			border_width=1, border_color=CTkColors.BORDER_SOFT,
 			corner_radius=12)
-		left_panel.pack(side=LEFT, fill=Y, padx=(0, 10))
+		parent.add(left_panel, width=320, minsize=260, padx=6, sticky="nsew")
 		left_panel.pack_propagate(False)
 
 		left_canvas = ThemedCanvas(left_panel, theme_key="PANEL_BG")
@@ -450,7 +450,7 @@ class TrainingTab(RoundFlowMixin, MachineFlowMixin, TrainingDialogsMixin, ChartV
 
 	def _build_main_panel(self, parent: tk.Widget):
 		main_panel = ctk.CTkFrame(parent, fg_color=CTkColors.SHELL_BG)
-		main_panel.pack(side=LEFT, fill=BOTH, expand=True)
+		parent.add(main_panel, minsize=560, width=1500, sticky="nsew")
 		self._build_chart_area(main_panel)
 		self._build_status_wrap(main_panel)
 		self._build_action_bar(main_panel)

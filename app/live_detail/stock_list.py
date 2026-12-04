@@ -36,6 +36,9 @@ class StockListMixin:
 		self._stock_scroll.pack(side=RIGHT, fill=Y)
 
 		self._stock_canvas.bind("<Button-1>", self._on_stock_click)
+		self._stock_canvas.bind("<Motion>", self._on_stock_hover)
+		self._stock_canvas.bind("<Leave>", self._on_stock_leave)
+		self._hover_idx = -1
 		bind_wheel(self._stock_canvas, self._on_stock_scroll)
 		bind_resize_redraw(self._stock_canvas, self._draw_stock_list)
 
@@ -187,7 +190,8 @@ class StockListMixin:
 			row = rows[idx]
 			y = idx * row_h
 			bg = c(CTkColors.ACCENT) if idx == self._selected_idx else (
-				c(CTkColors.CARD_ALT_BG) if idx % 2 == 0 else c(CTkColors.CARD_BG)
+				c(CTkColors.ROW_HOVER) if idx == self._hover_idx else (
+					c(CTkColors.CARD_ALT_BG) if idx % 2 == 0 else c(CTkColors.CARD_BG))
 			)
 			self._stock_canvas.create_rectangle(0, y, 280, y + row_h, fill=bg, outline="")
 
@@ -257,6 +261,22 @@ class StockListMixin:
 			self._selected_idx = idx
 			self._draw_stock_list(center_selected=False)
 			self._select_stock(rows[idx]["code"])
+
+	def _on_stock_hover(self, event):
+		"""行悬停高亮：只在进入新行时重绘。"""
+		idx = int(self._stock_canvas.canvasy(event.y) // 58)
+		if not (0 <= idx < len(self._get_filtered_rows())):
+			idx = -1
+		if idx == self._hover_idx:
+			return
+		self._hover_idx = idx
+		self._draw_stock_list()
+
+	def _on_stock_leave(self, _event):
+		if self._hover_idx == -1:
+			return
+		self._hover_idx = -1
+		self._draw_stock_list()
 
 	def _ensure_selected_row_visible(self, rows: list[dict], row_h: int, total_h: int, center_selected: bool = False):
 		self._stock_canvas.update_idletasks()

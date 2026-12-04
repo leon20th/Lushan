@@ -214,7 +214,31 @@ class ThemedFigureCanvas:
         self._get_bg = get_bg
         self._on_theme_change = on_theme_change
         self._strip_border()
+        self._resize_job = None
+        self._last_px = (0, 0)
+        self.widget.bind("<Configure>", self._on_widget_resize, add="+")
         _themed_widgets.append(self)
+
+    # ---- adaptive sizing ----
+
+    def _on_widget_resize(self, event):
+        """画布尺寸变化 → figure 跟随（防抖、真变才动）。"""
+        if event.width < 40 or event.height < 40:
+            return
+        if abs(event.width - self._last_px[0]) < 2 and abs(event.height - self._last_px[1]) < 2:
+            return
+        self._last_px = (event.width, event.height)
+        if self._resize_job is not None:
+            self.widget.after_cancel(self._resize_job)
+        self._resize_job = self.widget.after(120, self._apply_resize, event.width, event.height)
+
+    def _apply_resize(self, w, h):
+        self._resize_job = None
+        if not self.widget.winfo_exists():
+            return
+        dpi = self._figure.dpi
+        self._figure.set_size_inches(w / dpi, h / dpi, forward=False)
+        self._canvas.draw_idle()
 
     # ---- public helpers ----
 
@@ -270,6 +294,7 @@ _DARK = {
     "CHART_WRAP_BG":  "#101620",
     "CARD_BG":        "#1c2536",
     "CARD_ALT_BG":    "#212d42",
+    "ROW_HOVER":      "#2a3852",
     "INPUT_BG":       "#171f30",
     "BORDER":         "#303d52",
     "BORDER_SOFT":    "#263048",
@@ -345,6 +370,7 @@ _LIGHT = {
     "CHART_WRAP_BG":  "#f7f8fa",
     "CARD_BG":        "#ffffff",
     "CARD_ALT_BG":    "#f2f3f5",
+    "ROW_HOVER":      "#e9eef6",
     "INPUT_BG":       "#ffffff",
     "BORDER":         "#d4d8e0",
     "BORDER_SOFT":    "#e8eaef",
@@ -454,6 +480,7 @@ class CTkColors:
     CHART_WRAP_BG = (_LIGHT["CHART_WRAP_BG"],  _DARK["CHART_WRAP_BG"])
     CARD_BG       = (_LIGHT["CARD_BG"],        _DARK["CARD_BG"])
     CARD_ALT_BG   = (_LIGHT["CARD_ALT_BG"],    _DARK["CARD_ALT_BG"])
+    ROW_HOVER     = (_LIGHT["ROW_HOVER"],      _DARK["ROW_HOVER"])
 
     # Borders
     BORDER       = (_LIGHT["BORDER"],       _DARK["BORDER"])

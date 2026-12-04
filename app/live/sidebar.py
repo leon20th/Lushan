@@ -32,8 +32,7 @@ class LiveSidebarMixin:
 		# Outer frame.
 		self._sidebar_frame = ctk.CTkFrame(
 			parent, fg_color=CTkColors.TOPBAR_BG, width=self._sidebar_width)
-		self._sidebar_frame.pack(side=LEFT, fill=Y)
-		self._sidebar_frame.pack_propagate(False)
+		parent.add(self._sidebar_frame, width=self._sidebar_width, minsize=170, sticky="nsew")
 
 		# Collapse toggle bar (right edge).
 		toggle_bar = ctk.CTkFrame(
@@ -256,10 +255,13 @@ class LiveSidebarMixin:
 
 	def _toggle_sidebar(self):
 		if self._sidebar_visible:
-			self._sidebar_frame.pack_forget()
+			self._main_paned.forget(self._sidebar_frame)
 			self._sidebar_visible = False
 		else:
-			self._sidebar_frame.pack(side=LEFT, fill=Y, before=self._table_container)
+			# panedwindow 无 insert 子命令：恢复时重排 = 摘掉右格，再按序 add 回去。
+			self._main_paned.forget(self._table_container)
+			self._main_paned.add(self._sidebar_frame, width=self._sidebar_width, minsize=170, sticky="nsew")
+			self._main_paned.add(self._table_container, minsize=520, width=1500, sticky="nsew")
 			self._sidebar_visible = True
 
 	def _on_category_click(self, cat_id: str):

@@ -78,6 +78,8 @@ class ChartPanelMixin:
 			on_theme_change=lambda: self._draw_chart_viewport())
 		self.canvas.widget.pack(fill=BOTH, expand=True)
 		self.chart_renderer = ChartRenderer(self.figure, self.ax_price, self.ax_volume, self.ax_macd, self.canvas)
+		self.chart_renderer.on_hover = self._on_kline_hover
+		self._chart_stats_text = ""
 		self.canvas.mpl_connect("button_press_event", self._on_chart_click)
 
 		# Bind chart interaction events.
@@ -111,7 +113,8 @@ class ChartPanelMixin:
 			return
 
 		# Load from parquet on demand.
-		self._chart_stats_var.set("加载K线中…")
+		self._chart_stats_text = "加载K线中…"
+		self._chart_stats_var.set(self._chart_stats_text)
 		self._full_df = None
 		self._full_markers = []
 
@@ -143,7 +146,8 @@ class ChartPanelMixin:
 			self._single_stock_cache[code] = ohlc_df
 
 		if ohlc_df is None or ohlc_df.empty:
-			self._chart_stats_var.set("无K线数据（该股票可能不在预测集中）")
+			self._chart_stats_text = "无K线数据（该股票可能不在预测集中）"
+			self._chart_stats_var.set(self._chart_stats_text)
 			self._full_df = None
 			self._full_markers = []
 			return
@@ -204,12 +208,13 @@ class ChartPanelMixin:
 		if holds:
 			trade_stats_txt += f"均持:{sum(holds) / len(holds):.1f}天  "
 
-		self._chart_stats_var.set(
+		self._chart_stats_text = (
 			f"买:{n_buy}  卖:{n_sell}  交易:{trade_count}次  "
 			f"{trade_stats_txt}"
 			f"净值:{nav:.4f}  收益:{terminal_ret * 100:+.2f}%  "
 			f"π买:{p_buy:.3f}  π卖:{p_sell:.3f}  π持:{p_hold:.3f}  π观:{p_observe:.3f}"
 		)
+		self._chart_stats_var.set(self._chart_stats_text)
 
 	def _draw_chart_viewport(self):
 		"""Draw the current viewport slice of the K-line chart."""
@@ -334,3 +339,7 @@ class ChartPanelMixin:
 		code = self._selected_code or ""
 		name = self.data.stock_code_to_name(code) or ""
 		show_limit_reason(self.app.root, self.app.limit_reason_store, code, name, hit)
+
+	def _on_kline_hover(self, text):
+		"""悬停K线 → K线框上面信息栏展示该K线信息；移出恢复交易统计。"""
+		self._chart_stats_var.set(text if text else self._chart_stats_text)

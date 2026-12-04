@@ -34,6 +34,7 @@ class QualityTab(LiveTab):
 		try:
 			self.source_seg.pack_forget()
 			self.btn_mode.pack_forget()
+			self.btn_theme.pack_forget()
 		except Exception:
 			pass
 

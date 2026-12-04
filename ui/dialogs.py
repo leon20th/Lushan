@@ -109,13 +109,18 @@ class _InlineOverlay:
         return self._body
 
     def fit(self, min_w: int, min_h: int, *, focus_widget=None):
-        """Size and centre the card."""
+        """Size and centre the card.
+
+        自适应：宽高以「内容实际请求」为准（CTk 缩放后内容变大也不裁底部按钮），
+        再夹到主窗可视范围内；内容不超过设计尺寸时保持设计尺寸。
+        """
         self.root.update_idletasks()
         rw = self.root.winfo_width()
         rh = self.root.winfo_height()
-
-        final_w = min(max(min_w, self._width), max(rw - 40, min_w))
-        final_h = min(max(min_h, self._height), max(rh - 40, min_h))
+        req_w = max(min_w, self._width, self.card.winfo_reqwidth())
+        req_h = max(min_h, self._height, self.card.winfo_reqheight())
+        final_w = min(req_w, max(rw - 40, 320))
+        final_h = min(req_h, max(rh - 40, 320))
         cx = max(0, (rw - final_w) // 2)
         cy = max(0, (rh - final_h) // 2)
 
@@ -216,7 +221,7 @@ def finalize_styled_dialog(
     """Finalize an overlay dialog created by ``create_styled_dialog``.
 
     *allow_resize* is accepted for API compatibility but has no effect
-    (in-window cards are fixed-size).
+    (in-window cards size themselves to content, clamped to the main window).
     """
     dialog.fit(min_width, min_height, focus_widget=focus_widget)
 

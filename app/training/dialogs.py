@@ -313,9 +313,7 @@ class TrainingDialogsMixin:
 
 		footer = ctk.CTkFrame(card, fg_color=CTkColors.CARD_BG, border_width=1, border_color=CTkColors.BORDER)
 		footer.pack(fill=X, pady=(4, 20))
-		footer.pack_propagate(False)
-		footer.configure(height=74)
-		ctk.CTkLabel(footer, text="统一操作: 清除全部条件，或确定当前筛选并关闭弹窗。", fg_color=CTkColors.CARD_BG, text_color=CTkColors.MUTED, font=(FONT_FAMILY, 12, "bold"), anchor="w").pack(side=LEFT, padx=18)
+		ctk.CTkLabel(footer, text="统一操作: 清除全部条件，或确定当前筛选并关闭弹窗。", fg_color=CTkColors.CARD_BG, text_color=CTkColors.MUTED, font=(FONT_FAMILY, 12, "bold"), anchor="w").pack(side=LEFT, padx=18, pady=14)
 		action_group = ctk.CTkFrame(footer, fg_color=CTkColors.CARD_BG)
 		action_group.pack(side=RIGHT, padx=16, pady=14)
 

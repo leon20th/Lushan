@@ -2,6 +2,8 @@
 # -*- coding: utf-8 -*-
 """实盘 tab 共享常量与工具函数."""
 
+import re
+
 
 def _normalize_code(code: str) -> str:
 	"""Strip exchange prefix: 'sh.600000' → '600000'."""
@@ -16,26 +18,163 @@ ACTION_DISPLAY = {
 	"st_exit": ("ST强平", "accent"),
 }
 
-FILTER_COLUMN_TYPES = {
-	"code": "text",
-	"name": "text",
-	"day_status": "text",
-	"kpl_theme": "text",
-	"gain5": "number",
-	"position": "text",
-	"terminal_return": "number",
-	"last_trade_return": "number",
-	"last_action": "text",
-	"prob_buy": "number",
-	"prob_sell": "number",
-	"prob_hold": "number",
-	"prob_observe": "number",
-	"trade_count": "number",
-	"nav": "number",
-}
+# 列筛选类型：组件内定义，此处 re-export 兼容旧引用。
+from Lushan.ui.stock_table import FILTER_COLUMN_TYPES  # noqa: F401
 
 # Sentinel row dict used to mark the '+' add-row at the bottom of watchlist tables.
 _ADD_ROW_SENTINEL = {"__add_row__": True}
+
+# 题材/细分中的括号注释（如 智能电网(电气设备) / 医药（基因疗法））展示时剔除。
+_PAREN_RE = re.compile(r"[（(][^（()）]*[）)]")
+
+
+def format_kpl_theme(hit: dict, status_date: str) -> str:
+	"""开盘啦归类显示文本: 题材·细分（括号注释剔除）。
+
+	板数仅当涨停就发生在当天时追加——历史涨停的连板文本不代表当前状态。"""
+	if not hit:
+		return ""
+	parts = [_PAREN_RE.sub("", hit.get("theme") or hit.get("zs_name") or "").strip()]
+	seg = _PAREN_RE.sub("", hit.get("segment") or "").strip()
+	if seg and seg != parts[0]:
+		parts.append(seg)
+	if (str(hit.get("date") or "") == status_date
+			and int(hit.get("boards") or 0) >= 2 and hit.get("board_txt")):
+		parts.append(hit["board_txt"])
+	return "·".join(p for p in parts if p)
+
+
+def none_last(value, reverse: bool = False):
+	"""排序键：None 永远排最后（升降序均是）。"""
+	if value is None:
+		return (1, "") if not reverse else (-1, "")
+	return (0, value)
+
+
+def build_live_rows(store, record_key, data, *, code_filter=None,
+					sort_column=None, sort_reverse: bool = True) -> list:
+	"""构建实盘股票列表行（实盘页/题材池同一份数据口径）；返回排序后的行 dict 列表。
+
+	code_filter=股票代码集合（None=全部）；sort_column=None 时按 _sort_key 默认序。
+	"""
+	if not store.has_model(record_key):
+		return []
+	stocks = store.stock_records(record_key)
+	latest_date = store.dataset_latest_date(record_key)
+
+	# 开盘啦最近涨停归类（惰性索引；parquet 变更自动重载）。
+	kpl_hits = data.get_kpl_latest_hits()
+
+	# 当天状态数据日：与本模型记录对应的数据日期一致（当天状态 / KPL板数 /
+	# 5日涨幅均截至该日）；无模型日期时才回退数据集 meta 最新日期。
+	status_date = str(latest_date or "").replace("-", "")
+	status_date = status_date or str(
+		data.get_dataset_meta().get("latest_date", ""))[:10].replace("-", "")
+	limit_store = data.get_limit_reason_store()
+	up_codes = limit_store.codes_by_date("up", status_date) if status_date else set()
+	down_codes = limit_store.codes_by_date("down", status_date) if status_date else set()
+	suspended_codes = {c for c, since in data.get_suspended_stocks().items()
+					   if since.replace("-", "") <= status_date} if status_date else set()
+
+	# 末笔收益率口径：当天持股 / 当天刚卖 = 上一次买入价 → 当天收盘（价格口径，
+	# 不依赖被仿真日冻结的账户净值）；其余（早先已平仓）无当前末笔 → "--"。
+	model_date = str(latest_date or "").replace("-", "") or status_date
+	model_date_iso = (f"{model_date[:4]}-{model_date[4:6]}-{model_date[6:]}"
+					  if len(model_date) == 8 else "")
+
+	# Apply stock filter.
+	if code_filter is not None:
+		stocks = {k: v for k, v in stocks.items() if k in code_filter}
+
+	rows = []
+	for code, rec in stocks.items():
+		pos = int(rec.get("position", 0))
+		terminal_ret = float(rec.get("terminal_return", 0.0))
+		hist = rec.get("history") or []
+		just_sold = bool(hist) and hist[-1].get("action") == "sell" \
+			and str(hist[-1].get("date")) == model_date_iso
+		if pos > 0 or just_sold:
+			entry_price = float((rec.get("carry_state") or {}).get("entry_price") or 0.0)
+			close_now = (data.get_close_on(code, model_date)
+						 if (entry_price > 0 and model_date) else None)
+			last_trade_ret = (close_now / entry_price - 1.0) if close_now \
+				else rec.get("last_trade_return")
+		else:
+			last_trade_ret = None
+		last_action = rec.get("last_action", "observe")
+		probs = rec.get("last_action_probs", {})
+		trade_count = int(rec.get("trade_count", 0))
+		nav = float(rec.get("nav", 1.0))
+
+		# KPL题材: 取最近一次开盘啦涨停归类（实体化解析：复合组按 primary 实体）；
+		# 板数仅当该次涨停就是当天时显示。
+		pure_code = code.split(".", 1)[-1] if "." in code else code
+		kpl_theme = format_kpl_theme(kpl_hits.get(pure_code), status_date)
+		# 5日涨幅：截至当天状态数据日（close[t]/close[t-5]−1）。
+		gain5 = data.get_gain_over(code, status_date) if status_date else None
+
+		# 当天状态: 涨停/跌停优先，其次停牌，其余正常。
+		if pure_code in up_codes:
+			day_status = "涨停"
+		elif pure_code in down_codes:
+			day_status = "跌停"
+		elif pure_code in suspended_codes:
+			day_status = "停牌"
+		else:
+			day_status = "正常"
+
+		rows.append({
+			"_sort_key": terminal_ret,
+			"_terminal_ret": terminal_ret,
+			"_last_trade_ret": last_trade_ret,
+			"_nav": nav,
+			"_quality_score": rec.get("quality_score"),
+			"_prob_buy": float(probs.get('buy', 0)),
+			"_prob_sell": float(probs.get('sell', 0)),
+			"_prob_hold": float(probs.get('hold', 0)),
+			"_prob_observe": float(probs.get('observe', 0)),
+			"_trade_count": trade_count,
+			"_gain5": gain5,
+			"code": code,
+			"name": rec.get("name", ""),
+			"day_status": day_status,
+			"kpl_theme": kpl_theme,
+			"gain5": f"{gain5 * 100:+.2f}%" if gain5 is not None else "--",
+			"position": "持仓" if pos > 0 else "空仓",
+			"terminal_return": f"{terminal_ret * 100:+.2f}%",
+			"last_trade_return": f"{last_trade_ret * 100:+.2f}%" if last_trade_ret is not None else "--",
+			"quality_score": f"{rec['quality_score']:+.2f}" if rec.get("quality_score") is not None else "--",
+			"last_action": ACTION_DISPLAY.get(last_action, (last_action, ""))[0],
+			"prob_buy": f"{probs.get('buy', 0):.3f}",
+			"prob_sell": f"{probs.get('sell', 0):.3f}",
+			"prob_hold": f"{probs.get('hold', 0):.3f}",
+			"prob_observe": f"{probs.get('observe', 0):.3f}",
+			"trade_count": str(trade_count),
+			"nav": f"{nav:.4f}",
+		})
+
+	if sort_column:
+		key_map = {
+			"terminal_return": "_terminal_ret",
+			"last_trade_return": "_last_trade_ret",
+			"nav": "_nav",
+			"quality_score": "_quality_score",
+			"prob_buy": "_prob_buy",
+			"prob_sell": "_prob_sell",
+			"prob_hold": "_prob_hold",
+			"prob_observe": "_prob_observe",
+			"trade_count": "_trade_count",
+			"gain5": "_gain5",
+		}
+		internal_key = key_map.get(sort_column, sort_column)
+		rows.sort(
+			key=lambda r, k=internal_key: none_last(r.get(k), reverse=sort_reverse),
+			reverse=sort_reverse)
+	else:
+		rows.sort(
+			key=lambda r: none_last(r.get("_sort_key"), reverse=sort_reverse),
+			reverse=sort_reverse)
+	return rows
 
 
 def compute_snapshot_stats(stocks: dict) -> dict:

@@ -51,6 +51,13 @@ class ChartRenderer:
 		self.ax_macd = ax_macd
 		self.canvas = canvas
 		self._limit_hit_regions: list[dict] = []
+		self._hover_df = None
+		self._hover_theme = None
+		self._hover_idx = None
+		self._hover_cursors: list = []
+		self.on_hover = None  # 回调 on_hover(text|None)：信息展示在K线框上面一栏
+		self.canvas.mpl_connect("motion_notify_event", self._on_hover_motion)
+		self.canvas.mpl_connect("axes_leave_event", self._on_hover_leave)
 
 	def _prepare_visible_data(self, df_vis):
 		x = np.arange(len(df_vis))
@@ -64,6 +71,7 @@ class ChartRenderer:
 
 	def draw(self, df_vis: pd.DataFrame, ctx: ChartContext):
 		theme = ctx.theme
+		self._hover_df, self._hover_theme = df_vis, theme
 		self._full_reset(theme)
 
 		x, opens, highs, lows, closes, vols, turnover_series = self._prepare_visible_data(df_vis)
@@ -85,6 +93,8 @@ class ChartRenderer:
 				  chart_theme_key: str = "dark", subchart_metric_key: str = "volume"):
 		from Lushan.ui.theme import CHART_THEMES
 		theme = CHART_THEMES.get(chart_theme_key, CHART_THEMES["dark"])
+		self._hover_df, self._hover_theme = df_vis, theme
+		self._clear_hover()
 
 		x, opens, highs, lows, closes, vols, turnover_series = self._prepare_visible_data(df_vis)
 		up_color = theme["up"]
@@ -103,6 +113,7 @@ class ChartRenderer:
 
 	# ---------- Setup ----------
 	def _reset_axes(self, theme: dict):
+		self._clear_hover()
 		self._ma_lines = {}
 		self._candle_patches = []
 		self._candle_wick_lines = {}
@@ -350,6 +361,60 @@ class ChartRenderer:
 			if region["x_min"] <= xdata <= region["x_max"] and region["y_min"] <= ydata <= region["y_max"]:
 				return dict(region)
 		return None
+
+	# ---------- Hover info ----------
+	def _clear_hover(self):
+		for art in self._hover_cursors:
+			art.remove()
+		self._hover_cursors = []
+		self._hover_idx = None
+
+	def _on_hover_motion(self, event):
+		"""鼠标悬停蜡烛 → 竖线游标 + on_hover(信息行)，信息展示在K线框上面一栏。"""
+		df = self._hover_df
+		if df is None or event.xdata is None or event.inaxes not in (self.ax_price, self.ax_volume, self.ax_macd):
+			return
+		i = int(round(event.xdata))
+		if i == self._hover_idx:
+			return
+		self._clear_hover()
+		if not 0 <= i < len(df):
+			if self.on_hover:
+				self.on_hover(None)
+			self.canvas.draw_idle()
+			return
+		self._hover_idx = i
+		row = df.iloc[i]
+		state = limit_state(row)
+		theme = self._hover_theme or {}
+		d = row["date"]
+		date_label = d.strftime("%Y-%m-%d") if hasattr(d, "strftime") else str(d)[:10]
+		flags = "  ".join(t for cond, t in ((state["is_up_limit"], "涨停"), (state["is_down_limit"], "跌停"),
+											  (state["is_one_word"], "一字板"), (bool(float(row.get("isST", 0.0) or 0.0)), "ST")) if cond)
+		fmt_vol = lambda v: f"{v / 1e8:.2f}亿" if v >= 1e8 else (f"{v / 1e4:.1f}万" if v >= 1e4 else f"{v:.0f}")
+		pct = float(row["pctChg"]) if pd.notna(row.get("pctChg")) else 0.0
+		turn = float(row["turnoverRate"]) if pd.notna(row.get("turnoverRate")) else 0.0
+		prefix = f"{date_label}  {flags}" if flags else date_label
+		text = (
+			f"{prefix}   "
+			f"开 {float(row['open']):.2f}  高 {float(row['high']):.2f}  低 {float(row['low']):.2f}  收 {float(row['close']):.2f}   "
+			f"涨幅 {pct:+.2f}%  量 {fmt_vol(float(row['volume']))}  换手 {turn:.2f}%"
+		)
+		self._hover_cursors = [
+			ax.axvline(i, color=theme.get("ma5", "#eab308"), linewidth=0.9, linestyle="--", alpha=0.8, zorder=6)
+			for ax in (self.ax_price, self.ax_volume, self.ax_macd)
+		]
+		if self.on_hover:
+			self.on_hover(text)
+		self.canvas.draw_idle()
+
+	def _on_hover_leave(self, _event):
+		if not self._hover_cursors and self._hover_idx is None:
+			return
+		self._clear_hover()
+		if self.on_hover:
+			self.on_hover(None)
+		self.canvas.draw_idle()
 
 	# ---------- Trade markers (human + machine) ----------
 	def _draw_trade_markers(self, df_vis, x, highs, lows, closes, ctx: ChartContext):
@@ -740,6 +805,7 @@ class ChartRenderer:
 		"""
 		from Lushan.ui.theme import CHART_THEMES
 		theme = CHART_THEMES.get(chart_theme_key, CHART_THEMES["dark"])
+		self._hover_df, self._hover_theme = df_vis, theme
 
 		self._full_reset(theme)
 

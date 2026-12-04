@@ -14,6 +14,7 @@ from Lushan.data.live_store import LiveTradingStore
 from Lushan.data.manager import DataManager
 from Lushan.pipelines.data import compute_seq_len
 from Lushan.ui.theme import CHART_THEMES, CTkColors, FONT_FAMILY, get_current_colors, register_theme_callback, c, current_chart_theme_key
+from Lushan.ui.helpers import make_hpaned
 from AshareData.utils.log_util import get_logger
 
 from Lushan.app.live_detail.chart_panel import ChartPanelMixin
@@ -128,10 +129,8 @@ class LiveDetailView(StockListMixin, ChartPanelMixin):
 			fg_color=CTkColors.TOPBAR_BG, text_color=CTkColors.MUTED,
 			font=(FONT_FAMILY, 11)).pack(side=LEFT, padx=(12, 0))
 
-		# Main content: PanedWindow.
-		self._paned = tk.PanedWindow(
-			self.parent, orient=tk.HORIZONTAL, bg=c(CTkColors.BORDER_SOFT),
-			sashwidth=3, sashrelief=tk.FLAT, opaqueresize=True)
+		# Main content: PanedWindow（可拖分栏，sash 样式统一）。
+		self._paned = make_hpaned(self.parent)
 		self._paned.pack(fill=BOTH, expand=True)
 		register_theme_callback(self._update_detail_theme)
 

@@ -12,6 +12,7 @@ from typing import Any, Dict, Optional
 from Lushan.data.live_config import LIVE_MODE_CONT, LIVE_MODE_FLAT
 from Lushan.data.manager import DataManager
 from Lushan.ui.theme import CTkColors, FONT_FAMILY
+from Lushan.ui.helpers import make_hpaned
 from Lushan.ui.dialogs import (
 	show_alert)
 from Lushan.ui.task_runner import TaskRunner
@@ -182,6 +183,15 @@ class LiveTab(LiveSidebarMixin, LiveTableMixin, LiveFiltersMixin, LiveTableMenuM
 			corner_radius=8, cursor="hand2", command=self._open_toolbar_menu)
 		self.btn_menu.pack(side=RIGHT, padx=(0, 0))
 
+		# 视图切换按钮：股票列表 ⇄ 题材子页（题材池融合在本 tab 内）。
+		self.btn_theme = ctk.CTkButton(
+			toolbar, text="题材池",
+			fg_color=CTkColors.CARD_ALT_BG, text_color=CTkColors.TEXT,
+			hover_color=CTkColors.CARD_BG,
+			font=(FONT_FAMILY, 11, "bold"), height=32,
+			corner_radius=8, cursor="hand2", command=self._toggle_theme_view)
+		self.btn_theme.pack(side=RIGHT, padx=(8, 0))
+
 		# 快照统计条：模型级实盘统计（切换模型 / 更新实盘后刷新）。
 		stats_bar = ctk.CTkFrame(self.parent, fg_color=CTkColors.SHELL_BG, height=22)
 		stats_bar.pack(side=TOP, fill=X, padx=(16, 16), pady=(0, 2))
@@ -192,13 +202,47 @@ class LiveTab(LiveSidebarMixin, LiveTableMixin, LiveFiltersMixin, LiveTableMenuM
 			fg_color=CTkColors.SHELL_BG, text_color=CTkColors.MUTED,
 			font=(FONT_FAMILY, 11)).pack(side=LEFT)
 
-		# Main content area: sidebar (left) + table (right).
-		main_area = ctk.CTkFrame(self.parent, fg_color=CTkColors.SHELL_BG)
+		# Main content area: sidebar (left) + table (right)，分栏可拖。
+		self._main_paned = make_hpaned(self.parent)
+		main_area = self._main_paned
 		main_area.pack(fill=BOTH, expand=True, pady=(0, 10))
 
 		self._build_sidebar(main_area)
 		self._build_table(main_area)
 		self._build_terminal_panel()
+
+		# 题材池子页面（融合进实盘页）：默认隐藏，点顶部「题材池」按钮切换。
+		self._subview = "table"
+		self._theme_container = ctk.CTkFrame(self.parent, fg_color=CTkColors.SHELL_BG)
+		from Lushan.app.theme_pool.tab import ThemePoolTab
+		self._theme_view = ThemePoolTab(self._theme_container, self.app)
+
+	def set_subview(self, name: str):
+		"""实盘页子页面切换：table=股票列表 / theme=题材池（自动跟随本页模型设置）。"""
+		if name == self._subview:
+			return
+		self._subview = name
+		on = name == "theme"
+		self.btn_theme.configure(
+			text="股票列表" if on else "题材池",
+			fg_color=CTkColors.BTN_PRIMARY_BG if on else CTkColors.CARD_ALT_BG,
+			text_color=CTkColors.BTN_PRIMARY_TEXT if on else CTkColors.TEXT,
+			hover_color=CTkColors.BTN_PRIMARY_HOVER if on else CTkColors.CARD_BG)
+		if on:
+			self._main_paned.pack_forget()
+			if self._term_visible:
+				self._term_frame.pack_forget()
+			self._theme_container.pack(fill=BOTH, expand=True)
+			self._theme_view.on_model_changed()
+		else:
+			self._theme_container.pack_forget()
+			self._main_paned.pack(fill=BOTH, expand=True, pady=(0, 10))
+			if self._term_visible:
+				self._term_frame.pack(side=BOTTOM, fill=X, pady=(0, 4))
+
+	def _toggle_theme_view(self):
+		"""「题材池」按钮：股票列表 ⇄ 题材子页。"""
+		self.set_subview("theme" if self._subview == "table" else "table")
 
 	def _open_toolbar_menu(self):
 		"""右侧菜单：画在窗口内的浮层。
@@ -294,6 +338,9 @@ class LiveTab(LiveSidebarMixin, LiveTableMixin, LiveFiltersMixin, LiveTableMenuM
 		self._refresh_model_list()
 		self._populate_treeview(restore_page=restore_page)
 		self._refresh_stats_strip()
+		# 题材池子页面自动跟随实盘模型/设置。
+		if getattr(self, "_theme_view", None) is not None:
+			self._theme_view.on_model_changed()
 
 	def _refresh_model_list(self):
 		"""刷新系列/版本下拉框（系列=配置可见列表∩当前来源注册表；版本=目录内 best/latest/epN）。

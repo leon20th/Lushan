@@ -16,19 +16,14 @@ import tkinter as tk
 from tkinter import BOTH, LEFT, RIGHT, X, Y
 import customtkinter as ctk
 
-from env_setting import ROOT
-from AshareData.utils.exchanges_utils.stock_utils import stock_code_to_name
 from Lushan.ui.theme import (
 	CTkColors, FONT_FAMILY, ThemedCanvas, get_current_colors,
 	register_theme_callback)
-from Lushan.ui.helpers import bind_wheel, wheel_units
-from Lushan.data.live_config import LiveConfigStore
-from Lushan.pipelines.predict import (
-	available_machine_baseline_keys, available_machine_model_keys,
-	available_machine_versions)
-from Lushan.app.theme_pool.data import ThemePoolData, CH_LABEL, MCOLS, NON_POOL
+from Lushan.ui.helpers import bind_resize_redraw, bind_wheel, make_hpaned, wheel_units
+from Lushan.app.live.common import build_live_rows
+from Lushan.app.theme_pool.data import ThemePoolData, MCOLS, NON_POOL
 from Lushan.app.theme_pool.chart import PoolCycleChart
-from Lushan.app.theme_pool.stock_table import StockTable
+from Lushan.ui.stock_table import StockTable
 
 
 def wave_phase(age, ratio, decay, prev_ratio):
@@ -43,9 +38,7 @@ def wave_phase(age, ratio, decay, prev_ratio):
 		return "上升"
 	return "回落"
 
-THEME_POOL_CONFIG_FILE = Path(ROOT) / "Lushan" / ".user_data" / "live_config_theme_pool.json"
 ROW_H = 26
-LIST_MAX = 80          # 悬浮列表「在池」最多显示行数
 
 
 class ThemePoolTab:
@@ -55,10 +48,8 @@ class ThemePoolTab:
 		self.parent = parent
 		self.app = app
 		self.data = ThemePoolData()
-		self.live_config = LiveConfigStore(THEME_POOL_CONFIG_FILE)
-		# 模型来源锁死「基线」（baseline_models 档案）——2026-11-09 用户定：
-		# 本 tab 模型只用 baseline_models；详细配置「基线」勾选池置空、不参与过滤；
-		# 配置走本 tab 私有 live_config_theme_pool.json，不与实盘 tab 共享防污染。
+		# 题材池 = 实盘页子页面（2026-12-04 用户定）：模型/设置全自动跟随实盘页，
+		# 不自带模型 UI，数据挂在实盘当前模型下（live_tab._record_key）。
 		self._model_source = "基线"
 		self._pools = []
 		self._named = {}
@@ -79,69 +70,6 @@ class ThemePoolTab:
 		toolbar.pack(side="top", fill=X, pady=(8, 6))
 		toolbar.pack_propagate(False)
 
-		ctk.CTkLabel(
-			toolbar, text="系列", fg_color=CTkColors.TOPBAR_BG,
-			text_color=CTkColors.MUTED, font=(FONT_FAMILY, 11)).pack(side=LEFT, padx=(16, 6))
-		self.series_var = tk.StringVar(value="")
-		self.series_combo = ctk.CTkComboBox(
-			toolbar, variable=self.series_var, state="readonly",
-			font=(FONT_FAMILY, 12, "bold"), width=110, height=30,
-			corner_radius=8, border_width=0,
-			fg_color=CTkColors.CARD_ALT_BG, border_color=CTkColors.CARD_ALT_BG,
-			button_color=CTkColors.CARD_ALT_BG, button_hover_color=CTkColors.BORDER_SOFT,
-			text_color=CTkColors.TEXT, dropdown_fg_color=CTkColors.CARD_BG,
-			dropdown_hover_color=CTkColors.CARD_ALT_BG,
-			dropdown_text_color=CTkColors.TEXT, dropdown_font=(FONT_FAMILY, 12),
-			command=self._on_series_selected)
-		self.series_combo.pack(side=LEFT)
-
-		ctk.CTkLabel(
-			toolbar, text="版本", fg_color=CTkColors.TOPBAR_BG,
-			text_color=CTkColors.MUTED, font=(FONT_FAMILY, 11)).pack(side=LEFT, padx=(10, 6))
-		self.version_var = tk.StringVar(value="")
-		self.version_combo = ctk.CTkComboBox(
-			toolbar, variable=self.version_var, state="readonly",
-			font=(FONT_FAMILY, 12, "bold"), width=90, height=30,
-			corner_radius=8, border_width=0,
-			fg_color=CTkColors.CARD_ALT_BG, border_color=CTkColors.CARD_ALT_BG,
-			button_color=CTkColors.CARD_ALT_BG, button_hover_color=CTkColors.BORDER_SOFT,
-			text_color=CTkColors.TEXT, dropdown_fg_color=CTkColors.CARD_BG,
-			dropdown_hover_color=CTkColors.CARD_ALT_BG,
-			dropdown_text_color=CTkColors.TEXT, dropdown_font=(FONT_FAMILY, 12),
-			command=self._on_version_selected)
-		self.version_combo.pack(side=LEFT)
-
-		ctk.CTkButton(
-			toolbar, text="更新实盘",
-			fg_color=CTkColors.BTN_PRIMARY_BG, text_color=CTkColors.TEXT,
-			hover_color=CTkColors.BTN_PRIMARY_HOVER, font=(FONT_FAMILY, 11, "bold"),
-			height=32, corner_radius=8, cursor="hand2",
-			command=self._on_update_live).pack(side=LEFT, padx=(12, 0))
-
-		ctk.CTkButton(
-			toolbar, text="详细配置",
-			fg_color=CTkColors.CARD_ALT_BG, text_color=CTkColors.TEXT,
-			hover_color=CTkColors.CARD_BG, font=(FONT_FAMILY, 11, "bold"),
-			height=32, corner_radius=8, cursor="hand2",
-			command=self._open_config).pack(side=LEFT, padx=(12, 0))
-
-		# 筛选池子 / 筛选股票（筛选后只展示对应的池子和股票）
-		self._pool_q_var = tk.StringVar(value="")
-		self._stock_q_var = tk.StringVar(value="")
-		for label, var, width in (("筛选池子", self._pool_q_var, 130),
-								  ("筛选股票", self._stock_q_var, 150)):
-			ctk.CTkLabel(
-				toolbar, text=label, fg_color=CTkColors.TOPBAR_BG,
-				text_color=CTkColors.MUTED, font=(FONT_FAMILY, 11)).pack(side=LEFT, padx=(14, 4))
-			entry = ctk.CTkEntry(
-				toolbar, textvariable=var, width=width, height=30,
-				corner_radius=8, border_width=1, border_color=CTkColors.BORDER_SOFT,
-				fg_color=CTkColors.CARD_ALT_BG, text_color=CTkColors.TEXT,
-				placeholder_text="名称/代码", font=(FONT_FAMILY, 12))
-			entry.pack(side=LEFT)
-		self._pool_q_var.trace_add("write", lambda *_: self._apply_filters())
-		self._stock_q_var.trace_add("write", lambda *_: self._apply_filters())
-
 		self._status_var = tk.StringVar(value="")
 		ctk.CTkLabel(
 			toolbar, textvariable=self._status_var, fg_color=CTkColors.TOPBAR_BG,
@@ -156,19 +84,21 @@ class ThemePoolTab:
 			stats_bar, textvariable=self._stats_var, fg_color=CTkColors.SHELL_BG,
 			text_color=CTkColors.MUTED, font=(FONT_FAMILY, 11)).pack(side=LEFT)
 
-		main_area = ctk.CTkFrame(self.parent, fg_color=CTkColors.SHELL_BG)
+		main_area = make_hpaned(self.parent)
+		self._main_paned = main_area
 		main_area.pack(fill=BOTH, expand=True, pady=(0, 10))
 
 		self._build_sidebar(main_area)
 
 		right = ctk.CTkFrame(main_area, fg_color=CTkColors.SHELL_BG)
-		right.pack(side=LEFT, fill=BOTH, expand=True)
+		main_area.add(right, minsize=560, width=1500, sticky="nsew")
 		self.chart_wrap = ctk.CTkFrame(right, fg_color=CTkColors.CHART_WRAP_BG, height=340)
 		self.chart_wrap.pack(fill=X, pady=(6, 0))
 		# 关键：不吃 matplotlib 画布的请求高（随 DPI 可达 ~700px+），否则 pack 超额会把
-		# 后面的 info/table 挤成 0×0 不显示。固定 340 高 + 表格吃剩余空间，且图可折叠。
+		# 后面的 info/table 挤成 0×0 不显示。高度随窗伸缩（_on_pool_resize）且可折叠。
 		self.chart_wrap.pack_propagate(False)
 		self._chart_collapsed = False
+		bind_resize_redraw(self.parent, self._on_pool_resize)
 		self.chart = PoolCycleChart(self.chart_wrap, on_hover=self._show_tdi)
 
 		# 底部：信息框 + 「当日/全部在池」切换 + 个股列表（实盘表风格）
@@ -180,35 +110,28 @@ class ThemePoolTab:
 			info_frame, fg_color=CTkColors.CARD_BG, text_color=CTkColors.TEXT,
 			font=(FONT_FAMILY, 13), wrap="none", height=52)
 		self._info_box.pack(side=LEFT, fill=BOTH, expand=True, padx=(8, 4), pady=5)
-		self._info_box.insert("end", "悬浮周期曲线看指日个股；静止显示当天（build 最后交易日）")
+		self._info_box.insert("end", "点「展开图」显示周期曲线（悬浮曲线看指日波状态）；个股列表直接跟随实盘数据")
 		self._info_box.configure(state="disabled")
-		self._pool_mode = "当日"
 		self._last_shown_tdi = None
-		self._mode_btns = {}
-		for _name in ("当日", "全部在池"):
-			_btn = ctk.CTkButton(
-				info_frame, text=_name, width=76, height=28, corner_radius=8,
-				border_width=0, font=(FONT_FAMILY, 11, "bold"),
-				command=lambda v=_name: self._on_pool_mode(v))
-			_btn.pack(side=RIGHT, padx=(0, 8))
-			self._mode_btns[_name] = _btn
 		self._chart_toggle_btn = ctk.CTkButton(
 			info_frame, text="收起图", width=76, height=28, corner_radius=8,
 			border_width=0, font=(FONT_FAMILY, 11, "bold"),
 			fg_color=CTkColors.CARD_ALT_BG, text_color=CTkColors.MUTED,
 			hover_color=CTkColors.CARD_BG, command=self._toggle_chart)
 		self._chart_toggle_btn.pack(side=RIGHT, padx=(0, 8))
-		self._sync_mode_buttons()
 		table_frame = ctk.CTkFrame(right, fg_color=CTkColors.CARD_BG)
 		table_frame.pack(fill=BOTH, expand=True, pady=(4, 0))
 		self._stock_table = StockTable(table_frame, on_double_click=self._open_stock_detail)
+		self._set_live_rows()
+
+		# 默认收起周期曲线（点「展开图」显示）。
+		self._toggle_chart()
 
 	def _build_sidebar(self, parent):
 		"""左侧池子列表（自绘 Canvas 行，600+ 池不卡）。"""
 		self._sidebar_w = 236
 		frame = ctk.CTkFrame(parent, fg_color=CTkColors.TOPBAR_BG, width=self._sidebar_w)
-		frame.pack(side=LEFT, fill=Y)
-		frame.pack_propagate(False)
+		parent.add(frame, width=self._sidebar_w, minsize=180, sticky="nsew")
 		ctk.CTkLabel(
 			frame, text="题材池", fg_color=CTkColors.TOPBAR_BG,
 			text_color=CTkColors.MUTED, font=(FONT_FAMILY, 11)).pack(anchor="w", padx=12, pady=(8, 2))
@@ -220,6 +143,10 @@ class ThemePoolTab:
 		scroll.pack(side=RIGHT, fill=Y)
 		bind_wheel(self._pool_canvas, self._on_wheel)
 		self._pool_canvas.bind("<Button-1>", self._on_pool_click)
+		self._pool_canvas.bind("<Motion>", self._on_pool_hover)
+		self._pool_canvas.bind("<Leave>", self._on_pool_leave)
+		self._hover_pool_key = None
+		self._rows = []
 		register_theme_callback(self._redraw_pool_list)
 
 	def _on_wheel(self, event, horizontal: bool = False):
@@ -228,23 +155,11 @@ class ThemePoolTab:
 
 	# ==================== 池子列表 ====================
 	def _apply_filters(self):
+		"""池列表 = 全部池（不筛选）。"""
 		if not self._named:
 			return
-		pq = self._pool_q_var.get().strip()
-		sq = self._stock_q_var.get().strip().lower()
-		items = [(k, name, self._named.get(k, [])) for k, name, _ in self._pools]
-		out = []
-		for key, name, stocks in items:
-			if pq and pq not in name:
-				continue
-			if sq:
-				matches = [s for s in stocks if sq in s[0].lower() or sq in s[1].lower()]
-				if not matches:
-					continue
-				out.append((key, name, len(stocks), len(matches)))
-			else:
-				out.append((key, name, len(stocks), len(stocks)))
-		self._visible = out
+		self._visible = [(k, name, len(self._named.get(k, [])), len(self._named.get(k, [])))
+							 for k, name, _ in self._pools]
 		self._redraw_pool_list()
 
 	def _redraw_pool_list(self):
@@ -260,6 +175,9 @@ class ThemePoolTab:
 			if selected:
 				cv.create_rectangle(4, y0, w, y1,
 									fill=tc.get("BTN_PRIMARY_BG", "#2563eb"), outline="")
+			elif key == self._hover_pool_key:
+				cv.create_rectangle(4, y0, w, y1,
+									fill=tc.get("ROW_HOVER", "#2a3852"), outline="")
 			cv.create_text(12, (y0 + y1) // 2, anchor="w", text=name[:14],
 						   fill=tc.get("BTN_PRIMARY_TEXT", "#fff") if selected
 						   else tc.get("TEXT", "#ddd"),
@@ -281,6 +199,29 @@ class ThemePoolTab:
 			if y0 <= y < y1:
 				self._select_pool(key)
 				return
+
+	def _on_pool_hover(self, event):
+		"""行悬停高亮：只在进入新行时重绘。"""
+		y = self._pool_canvas.canvasy(event.y)
+		key = next((k for y0, y1, k in self._rows if y0 <= y < y1), None)
+		if key == self._hover_pool_key:
+			return
+		self._hover_pool_key = key
+		self._redraw_pool_list()
+
+	def _on_pool_leave(self, _event):
+		if self._hover_pool_key is None:
+			return
+		self._hover_pool_key = None
+		self._redraw_pool_list()
+
+	def _on_pool_resize(self):
+		"""图表高度随窗口伸缩（固定 340 在大屏浪费、小屏挤压；收起时不动）。"""
+		if self._chart_collapsed:
+			return
+		h = self.parent.winfo_height()
+		if h > 1:
+			self.chart_wrap.configure(height=max(260, min(480, int(h * 0.31))))
 
 	# ==================== 池选择 / 加载 ====================
 	def _start_base_load(self):
@@ -337,7 +278,7 @@ class ThemePoolTab:
 			f"当天=build 最后交易日 {self.data.date_of(self._latest)}（非系统时间）· "
 			f"今日在波题材 {len(self._pools)} 个")
 		self._apply_filters()
-		self._refresh_model_list()
+		self._refresh_stats()
 		if self._visible:
 			self._select_pool(self._visible[0][0])
 
@@ -434,18 +375,18 @@ class ThemePoolTab:
 		from Lushan.ui.dialogs import show_alert
 		from Lushan.data.manager import DataManager
 		store = DataManager().store
-		series, version = self.series_var.get(), self.version_var.get()
-		model_key = f"{series}:{version}" if series and series != "(无)" and version else ""
-		if not model_key or not store.has_model(model_key):
+		live = getattr(self.app, "live_tab", None)
+		# 与实盘同口径：详情页用 _record_key()（空仓模式含 ::flat 桶）。
+		record_key = live._record_key() if live else ""
+		if not record_key or not store.has_model(record_key):
 			show_alert(self.app.root, "无数据",
 					   "当前没有该模型的实盘数据，详情页需要实盘记录。", level="warn")
 			return
-		self._detail_saved = (self._selected_pool, self._pool_q_var.get(),
-							  self._stock_q_var.get(), self._pool_mode)
+		self._detail_saved = self._selected_pool
 		from Lushan.ui.theme import current_chart_theme_key
 		from Lushan.app.live_detail import LiveDetailView
 		self._detail_view = LiveDetailView(
-			self.parent, self.app, store=store, model_key=model_key,
+			self.parent, self.app, store=store, model_key=record_key,
 			chart_theme_key=current_chart_theme_key(),
 			on_back=self._on_detail_back, initial_code=code,
 			filtered_stock_codes=[str(s["code"]) for s in self._stock_table.rows])
@@ -453,79 +394,30 @@ class ThemePoolTab:
 	def _on_detail_back(self):
 		"""详情页返回：LiveDetailView 已清空 parent，重建本 tab 并恢复状态。"""
 		self._detail_view = None
-		saved_key, pq, sq, mode = self._detail_saved
+		saved_key = self._detail_saved
 		self._build_ui()
-		self._pool_mode = mode
-		self._sync_mode_buttons()
-		self._pool_q_var.set(pq)
-		self._stock_q_var.set(sq)
 		self._apply_filters()
-		self._refresh_model_list()
+		self._refresh_stats()
 		if saved_key in self._active:
 			self._select_pool(saved_key)
 		elif self._visible:
 			self._select_pool(self._visible[0][0])
 
-	def _on_pool_mode(self, name):
-		if name == self._pool_mode:
-			return
-		self._pool_mode = name
-		self._sync_mode_buttons()
-		self._show_tdi(self._last_shown_tdi)
+	def _set_live_rows(self):
+		"""表数据 = 实盘页当前模型的实盘记录（直接跟随：实盘有什么就显示什么，不筛选）。"""
+		from Lushan.data.manager import DataManager
+		live = getattr(self.app, "live_tab", None)
+		record_key = live._record_key() if live else ""
+		dm = DataManager()
+		self._stock_table.set_rows(build_live_rows(dm.store, record_key, dm))
 
-	def _sync_mode_buttons(self):
-		for name, btn in self._mode_btns.items():
-			on = name == self._pool_mode
-			btn.configure(
-				fg_color=CTkColors.BTN_PRIMARY_BG if on else CTkColors.CARD_ALT_BG,
-				hover_color=CTkColors.BTN_PRIMARY_HOVER if on else CTkColors.CARD_BG,
-				text_color=CTkColors.BTN_PRIMARY_TEXT if on else CTkColors.MUTED)
-
-	def _table_row(self, s, code, name, new=False):
-		mark = []
-		if new:
-			mark.append("新加入")
-		if s is not None and int(s.get("is_leader", 0) or 0):
-			mark.append("★龙头")
-		if s is not None:
-			state = CH_LABEL.get(int(s["ch"]), "?")
-			b = s["boards"]
-			boards = f"{int(b)}板" if pd.notna(b) and int(b) > 0 else ""
-		else:
-			state, boards = "其他", ""
-		return dict(code=code, name=name, state=state, boards=boards,
-					mark=" ".join(mark))
-
-	def _fill_stock_table(self, tdi):
-		"""个股列表：「当日」=该日在池·当日有事件；「全部在池」=波内截至该日累积池全体。"""
-		day = self._wave_df[(self._wave_df.tdi == tdi) & (self._wave_df.in_pool > 0)]
-		by_code = {str(s["code"]): s for _, s in day.iterrows()}
-		out = []
-		if self._pool_mode == "全部在池":
-			a = self._active[self._selected_pool]
-			for code, first_tdi in self.data.wave_pool(
-					self._selected_pool, a["wave"]["t0"], tdi):
-				name = stock_code_to_name(code) or code
-				if not self._stock_ok(code, name):
-					continue
-				out.append(self._table_row(by_code.get(code), code, name,
-										   new=(first_tdi == tdi)))
-		else:
-			for _, s in day.iterrows():
-				code = str(s["code"])
-				name = stock_code_to_name(code) or code
-				if not self._stock_ok(code, name):
-					continue
-				out.append(self._table_row(s, code, name,
-										   new=int(s["is_new_entry"]) > 0))
-		self._stock_table.set_rows(out[:LIST_MAX])
-
-	def _stock_ok(self, code: str, name: str) -> bool:
-		q = self._stock_q_var.get().strip().lower()
-		return (not q) or q in code.lower() or q in name.lower()
+	def on_model_changed(self):
+		"""实盘页模型/设置变化 → 直接跟随刷新表数据。"""
+		self._refresh_stats()
+		self._set_live_rows()
 
 	def _show_tdi(self, tdi):
-		"""悬浮看指日、静止/移出看当天（build 最后交易日）：信息框 + 个股列表。"""
+		"""悬浮看指日、静止/移出看当天（build 最后交易日）：波状态信息框（表格不随 tdi 变）。"""
 		if self._selected_pool is None:
 			return
 		if tdi is None:
@@ -535,17 +427,12 @@ class ThemePoolTab:
 		self._last_shown_tdi = tdi
 		if self._selected_pool == NON_POOL:
 			self._set_info(f"[非池子题材 {len(self._named.get(NON_POOL, []))} 只 · 无波状态]")
-			self._stock_table.set_rows([
-				dict(code=c, name=n, state="-", boards="", mark="")
-				for c, n in self._named.get(NON_POOL, [])[:LIST_MAX]
-				if self._stock_ok(c, n)])
 			return
 		if self._state_df is None or self._wave_df is None:
 			return
 		rows = self._state_df[self._state_df.tdi == tdi]
 		if rows.empty:
 			self._set_info(f"{self.data.date_of(tdi)}：该日无状态行")
-			self._stock_table.set_rows([])
 			return
 		r = rows.iloc[0]
 		tdi = int(tdi)
@@ -566,63 +453,17 @@ class ThemePoolTab:
 				f"衰竭计数 {int(r['w_decay'])}")
 		head2 = (f"波强度 {r['w_ratio']:.2f}（当日 {int(round(float(r['w_ratio']) * float(r['w_peak'])))} 家 / "
 				 f"本波峰值 {int(r['w_peak'])} 家）· 池 {int(r['w_pool'])} · "
-				 f"留存 {r['w_retain']:.2f} · 新血 {r['w_newshare']:.2f} · 个股【{self._pool_mode}】")
+				 f"留存 {r['w_retain']:.2f} · 新血 {r['w_newshare']:.2f}")
 		self._set_info(head + "\n" + head2)
-		self._fill_stock_table(tdi)
 
 	# ==================== 模型 / 配置 ====================
-	def _refresh_model_list(self):
-		registered = sorted({k.partition(":")[0] for k in available_machine_baseline_keys()})
-		visible = registered or ["(无)"]
-		self.series_combo.configure(values=visible)
-		last = self.live_config.last_model()
-		current = self.series_var.get()
-		if last and last[0] in visible:
-			target = last[0]
-		elif current in visible:
-			target = current
-		else:
-			target = visible[0]
-		if target != current:
-			self.series_var.set(target)
-			if not (last and target == last[0]):
-				self.version_var.set("")
-		self._refresh_version_list()
-
-	def _refresh_version_list(self):
-		series = self.series_var.get()
-		try:
-			versions = (available_machine_versions(series, self._model_source)
-						if series and series != "(无)" else ["best"])
-		except Exception:
-			versions = ["best"]
-		self.version_combo.configure(values=versions)
-		if self.version_var.get() not in versions:
-			last = self.live_config.last_model()
-			if last and last[0] == series and last[1] in versions:
-				self.version_var.set(last[1])
-			else:
-				self.version_var.set("best" if "best" in versions else versions[0])
-		self._persist_model()
-		self._refresh_stats()
-
-	def _on_series_selected(self, value):
-		self.version_var.set("")
-		self._refresh_version_list()
-
-	def _on_version_selected(self, value):
-		self._persist_model()
-		self._refresh_stats()
-
-	def _persist_model(self):
-		s, v = self.series_var.get(), self.version_var.get()
-		if s and s != "(无)" and v:
-			self.live_config.set_last_model(s, v)
-			self.live_config.save()
-
 	def _refresh_stats(self):
-		s = self.series_var.get()
-		prof = self.live_config.profile(s) if s and s != "(无)" else {}
+		"""跟随实盘页模型设置（自动挂在当前模型下），展示模型口径与当前池。"""
+		live = getattr(self.app, "live_tab", None)
+		model = getattr(live, "_current_model_key", "") if live else ""
+		prof = {}
+		if live and model:
+			prof = live.live_config.profile(model.partition(":")[0])
 		fb = prof.get("fee_buy_bps", 2.5)
 		fs = prof.get("fee_sell_bps", 12.5)
 		mode = "单票资金" if prof.get("mode", "perstock") == "perstock" else "资金池"
@@ -631,29 +472,5 @@ class ThemePoolTab:
 			pool_txt = " · 当前池 " + (self._pool_name(self._selected_pool)
 									  if self._selected_pool != NON_POOL else "非池子题材")
 		self._stats_var.set(
-			f"模型 {s}:{self.version_var.get()} · {mode} 名额 {prof.get('n_slots', 5)} · "
+			f"模型 {model or '(未选)'} · {mode} 名额 {prof.get('n_slots', 5)} · "
 			f"fee 买 {fb}bp / 卖 {fs}bp{pool_txt}")
-
-	def _open_config(self):
-		from Lushan.app.live.config_dialog import open_live_config_dialog
-		# 模型选择 = 基线系列（与下拉框同源）；勾选默认置空、不参与过滤（2026-11-09 用户定）
-		baseline = sorted({k.partition(":")[0] for k in available_machine_baseline_keys()})
-		open_live_config_dialog(self.app.root, self.live_config, [],
-		                                title="题材池详细配置",
-		                                on_saved=self._refresh_stats,
-		                                store=None,
-		                                baseline_series=baseline,
-		                                current_series=self.series_var.get())
-
-	def _on_update_live(self):
-		"""跑实盘：委托实盘 tab 的 LivePredictMixin 同一管线（进度在实盘 tab 终端显示），
-		模型/配置/来源用本 tab 的（来源=基线，配置=live_config_theme_pool.json）。"""
-		from Lushan.ui.dialogs import show_alert
-		series, version = self.series_var.get(), self.version_var.get()
-		if not series or series == "(无)" or not version:
-			show_alert(self.app.root, "未选模型", "请先选择系列与版本。", level="warn")
-			return
-		self.app.live_tab._on_update_clicked(
-			model_key=f"{series}:{version}",
-			live_config=self.live_config,
-			model_source="基线")

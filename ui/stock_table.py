@@ -1,55 +1,97 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""实盘表格 mixin: canvas table — virtual scrolling, filters, paging, selection."""
+"""实盘股票列表独立组件：表头排序/列筛选、斑马行、hover、选中、虚拟滚动、分页、键盘导航。
 
-import re
+实盘页（Lushan.app.live.table.LiveTableMixin）与题材池（StockTable）共用；
+宿主钩子：_open_detail_for_stock / _on_table_right_click / _open_add_to_watchlist_picker
+/ _refresh_filter_status / _append_add_row_if_needed。
+"""
+
 import tkinter as tk
 from tkinter import BOTH, LEFT, RIGHT, X, Y, StringVar
 import customtkinter as ctk
 
 from Lushan.ui.theme import CTkColors, FONT_FAMILY, ThemedCanvas, c
-from Lushan.ui.helpers import bind_resize_redraw, bind_wheel, wheel_units
+from Lushan.ui.helpers import (
+	bind_resize_redraw, bind_wheel, wheel_units,
+	create_entry, create_pinyin_entry)
+from Lushan.ui.dialogs import create_styled_dialog, finalize_styled_dialog
+from Lushan.ui.tooltip import ToolTip
 from AshareData.utils.log_util import get_logger
-from Lushan.app.live.common import (
-	ACTION_DISPLAY, _ADD_ROW_SENTINEL, _normalize_code)
 
-logger = get_logger("Lushan.live.table")
+# 列筛选类型：数字列用 min/max 区间，文本列用匹配方式。
+FILTER_COLUMN_TYPES = {
+	"code": "text",
+	"name": "text",
+	"day_status": "text",
+	"kpl_theme": "text",
+	"gain5": "number",
+	"position": "text",
+	"terminal_return": "number",
+	"last_trade_return": "number",
+	"last_action": "text",
+	"prob_buy": "number",
+	"prob_sell": "number",
+	"prob_hold": "number",
+	"prob_observe": "number",
+	"trade_count": "number",
+	"nav": "number",
+}
 
-# 题材/细分中的括号注释（如 智能电网(电气设备) / 医药（基因疗法））展示时剔除，控制列宽。
-_PAREN_RE = re.compile(r"[（(][^（()）]*[）)]")
+logger = get_logger("Lushan.ui.stock_table")
+
+# 实盘股票列表默认列（实盘页/题材池同款表头）。
+DEFAULT_COLS = [
+	("code", "代码", 100), ("name", "名称", 130), ("day_status", "当天状态", 90),
+	("kpl_theme", "KPL题材", 180), ("gain5", "5日涨幅", 90),
+	("position", "持仓", 80),
+	("terminal_return", "总收益率", 130), ("last_trade_return", "末笔收益率", 130),
+	("quality_score", "质量分", 90),
+	("last_action", "最后操作", 100),
+	("prob_buy", "π买", 80), ("prob_sell", "π卖", 80),
+	("prob_hold", "π持股", 80), ("prob_observe", "π观望", 80),
+	("trade_count", "交易次数", 90), ("nav", "净值", 100),
+]
+
+# 表头悬停提示（列含义）。
+_COL_TIPS = {
+	"code": "股票代码（双击行打开个股详情）",
+	"name": "股票名称",
+	"day_status": "当天涨跌停 / 停牌状态",
+	"kpl_theme": "开盘啦涨停题材归类（板数仅当天涨停时显示）",
+	"gain5": "最近 5 个交易日累计涨幅",
+	"position": "当前持仓状态",
+	"terminal_return": "总收益率：实盘仿真账户累计收益率",
+	"last_trade_return": "末笔收益率：最近一笔买入 → 当前/卖出的收益率",
+	"quality_score": "质量分：交易质量综合评分",
+	"last_action": "模型最后一次操作",
+	"prob_buy": "π买：模型预测的买入概率",
+	"prob_sell": "π卖：模型预测的卖出概率",
+	"prob_hold": "π持股：模型预测的继续持有概率",
+	"prob_observe": "π观望：模型预测的观望概率",
+	"trade_count": "累计交易次数",
+	"nav": "账户净值（初始 1.0000）",
+	"state": "当日事件通道：涨停 / 跌停 / 高换手",
+	"boards": "连板数（当日涨停时显示）",
+	"mark": "标记：新加入 / ★龙头",
+}
 
 
-class LiveTableMixin:
-	"""自绘表格：表头 / 虚拟滚动 / 分页 / 列筛选 / 排序 / 选择 / 右键菜单。"""
+class StockTableMixin:
+	"""股票列表组件核心：表头 / 虚拟滚动 / 分页 / 列筛选 / 排序 / 选择 / 交互。"""
 
 	@staticmethod
-	def _measure_text_width(text: str, family: str = "Microsoft YaHei",
+	def _measure_text_width(text: str, family: str = FONT_FAMILY,
 							size: int = 13, weight: str = "normal") -> int:
 		"""Measure text width in pixels using tkinter font (with caching)."""
 		cache_key = (family, size, weight)
-		if not hasattr(LiveTableMixin, "_font_cache"):
-			LiveTableMixin._font_cache = {}
-		if cache_key not in LiveTableMixin._font_cache:
-			LiveTableMixin._font_cache[cache_key] = tk.font.Font(
+		if not hasattr(StockTableMixin, "_font_cache"):
+			StockTableMixin._font_cache = {}
+		if cache_key not in StockTableMixin._font_cache:
+			StockTableMixin._font_cache[cache_key] = tk.font.Font(
 				family=family, size=size, weight=weight)
-		f = LiveTableMixin._font_cache[cache_key]
+		f = StockTableMixin._font_cache[cache_key]
 		return f.measure(str(text or ""))
-
-	@staticmethod
-	def _format_kpl_theme(hit: dict, status_date: str) -> str:
-		"""开盘啦归类显示文本: 题材·细分（括号注释剔除）。
-
-		板数仅当涨停就发生在当天时追加——历史涨停的连板文本不代表当前状态。"""
-		if not hit:
-			return ""
-		parts = [_PAREN_RE.sub("", hit.get("theme") or hit.get("zs_name") or "").strip()]
-		seg = _PAREN_RE.sub("", hit.get("segment") or "").strip()
-		if seg and seg != parts[0]:
-			parts.append(seg)
-		if (str(hit.get("date") or "") == status_date
-				and int(hit.get("boards") or 0) >= 2 and hit.get("board_txt")):
-			parts.append(hit["board_txt"])
-		return "·".join(p for p in parts if p)
 
 	def _compute_adaptive_widths(self) -> list[int]:
 		"""Compute fixed column widths based on header text length only."""
@@ -70,29 +112,25 @@ class LiveTableMixin:
 			widths.append(max(int(header_min), fallback))
 		return widths
 
-	def _build_table(self, parent: tk.Frame = None):
-		"""Build a Canvas-based table with per-cell coloring."""
+	def _build_table(self, parent: tk.Frame = None, col_defs=None, row_height: int = 56):
+		"""Build a Canvas-based table with per-cell coloring.
+
+		col_defs=[(col_id, label, fallback_width), ...] 可复用给其它宿主（如题材池个股表）。
+		"""
 		if parent is None:
 			parent = self.parent
 		container = ctk.CTkFrame(parent, fg_color=CTkColors.SHELL_BG)
-		container.pack(side=LEFT, fill=BOTH, expand=True)
+		if isinstance(parent, tk.PanedWindow):
+			parent.add(container, minsize=520, width=1500, sticky="nsew")
+		else:
+			container.pack(fill=BOTH, expand=True)
 		self._table_container = container
 
-		self._col_defs = [
-			("code", "代码", 100), ("name", "名称", 130), ("day_status", "当天状态", 90),
-			("kpl_theme", "KPL题材", 180), ("gain5", "5日涨幅", 90),
-			("position", "持仓", 80),
-			("terminal_return", "总收益率", 130), ("last_trade_return", "末笔收益率", 130),
-			("quality_score", "质量分", 90),
-			("last_action", "最后操作", 100),
-			("prob_buy", "π买", 80), ("prob_sell", "π卖", 80),
-			("prob_hold", "π持股", 80), ("prob_observe", "π观望", 80),
-			("trade_count", "交易次数", 90), ("nav", "净值", 100),
-		]
+		self._col_defs = list(col_defs) if col_defs else list(DEFAULT_COLS)
 		self._col_ids = [c[0] for c in self._col_defs]
 		self._col_ids = [c[0] for c in self._col_defs]
 		self._col_labels = [c[1] for c in self._col_defs]
-		self._row_height = 56
+		self._row_height = row_height
 		self._header_height = 64
 		self._table_rows = []  # list of dicts for each row (filtered)
 		self._all_rows = []    # category-filtered rows, cached for column-filter refresh
@@ -101,6 +139,8 @@ class LiveTableMixin:
 
 		# Fixed column widths based on header text (computed once).
 		self._col_widths = self._compute_adaptive_widths()
+		self._min_col_widths = list(self._col_widths)
+		self._hover_row = -1
 
 		# Header frame（右侧留出与数据区滚动条等宽的占位，保证横滑时表头与列对齐）。
 		header_row = ctk.CTkFrame(container, fg_color=CTkColors.TOPBAR_BG,
@@ -130,12 +170,16 @@ class LiveTableMixin:
 		self._scrollbar.bind("<Configure>",
 							 lambda e: self._header_pad.configure(width=e.width))
 
-		bind_resize_redraw(self._data_canvas, self._draw_rows)
+		bind_resize_redraw(self._data_canvas, self._on_table_resized)
 		bind_wheel(self._data_canvas, self._on_table_scroll)
 		self._data_canvas.bind("<Button-1>", self._on_table_click)
 		self._data_canvas.bind("<Double-Button-1>", self._on_table_double_click)
 		self._data_canvas.bind("<Button-3>", self._on_table_right_click)
-		self._data_canvas.bind("<Motion>", lambda e: self._data_canvas.configure())
+		self._data_canvas.bind("<Motion>", self._on_table_hover)
+		self._data_canvas.bind("<Leave>", self._on_table_leave)
+		self._data_canvas.bind("<Key>", self._on_table_key)
+		self._data_canvas.configure(takefocus=True)
+		self._header_tip = ToolTip(self._header_canvas, self._header_tip_text)
 
 		# Pagination bar.
 		pager = ctk.CTkFrame(container, fg_color=CTkColors.TOPBAR_BG, height=52)
@@ -206,7 +250,7 @@ class LiveTableMixin:
 
 	def _draw_header(self):
 		self._header_canvas.delete("all")
-		HEADER_FONT = ("Microsoft YaHei", 13, "bold")
+		HEADER_FONT = (FONT_FAMILY, 13, "bold")
 		LEFT_PAD = 12
 		RIGHT_PAD = 10
 		GAP = 6
@@ -275,6 +319,10 @@ class LiveTableMixin:
 
 		self._header_canvas.configure(scrollregion=(0, 0, total_w, self._header_height))
 
+	def _cell_color(self, col_id: str, row: dict):
+		"""单元格文字配色扩展点（复用表格的宿主可覆写）；返回 None 走默认链。"""
+		return None
+
 	def _draw_rows(self):
 		self._data_canvas.delete("all")
 		total_rows = len(self._table_rows)
@@ -342,6 +390,8 @@ class LiveTableMixin:
 			is_selected = (sel_global in self._selected_rows)
 			if is_selected:
 				bg = c(CTkColors.ACCENT)
+			elif sel_global == self._hover_row:
+				bg = c(CTkColors.ROW_HOVER)
 
 			self._data_canvas.create_rectangle(0, y, total_w, y + self._row_height, fill=bg, outline="")
 
@@ -350,7 +400,10 @@ class LiveTableMixin:
 				w = self._col_widths[col_idx]
 				value = row.get(col_id, "")
 				# Determine fg color: red/green columns keep their color even when selected.
-				if col_id == "terminal_return":
+				custom_fg = self._cell_color(col_id, row)
+				if custom_fg is not None:
+					fg = custom_fg
+				elif col_id == "terminal_return":
 					v = row.get("_terminal_ret", 0)
 					fg = c(CTkColors.DANGER) if v > 0 else (c(CTkColors.SUCCESS) if v < 0 else c(CTkColors.MUTED))
 				elif col_id == "last_trade_return":
@@ -471,6 +524,7 @@ class LiveTableMixin:
 		self._data_canvas.after_idle(self._draw_rows)
 
 	def _on_table_click(self, event):
+		self._data_canvas.focus_set()
 		y = self._data_canvas.canvasy(event.y)
 		row_in_page = int(y // self._row_height)
 		page_start = self._page * self._page_size
@@ -508,6 +562,87 @@ class LiveTableMixin:
 		self._last_clicked_row = clicked
 		self._draw_rows()
 
+	def _on_table_resized(self):
+		"""窗口尺寸变化：列宽随表格宽度伸缩后整体重绘。"""
+		self._fit_col_widths(self._data_canvas.winfo_width())
+		self._draw_header()
+		self._draw_rows()
+
+	def _fit_col_widths(self, total_w: int):
+		"""宽于最小列宽和 → 富余按列宽比例摊分（宽窗不留大空白）；窄 → 回落最小宽横滑。"""
+		mins = self._min_col_widths
+		total_min = sum(mins)
+		if total_w <= total_min:
+			self._col_widths = list(mins)
+			return
+		extra = total_w - total_min
+		weights = [max(w, 60) for w in mins]
+		wsum = sum(weights)
+		self._col_widths = [w + int(extra * wt / wsum) for w, wt in zip(mins, weights)]
+
+	def _on_table_hover(self, event):
+		"""行悬停高亮：只在进入新行时重绘（虚拟滚动只画可见行，代价小）。"""
+		y = self._data_canvas.canvasy(event.y)
+		row_in_page = int(y // self._row_height)
+		page_start = self._page * self._page_size
+		page_end = min(page_start + self._page_size, len(self._table_rows))
+		row = page_start + row_in_page if 0 <= row_in_page < page_end - page_start else -1
+		if row == self._hover_row:
+			return
+		self._hover_row = row
+		self._draw_rows()
+
+	def _on_table_leave(self, _event):
+		if self._hover_row == -1:
+			return
+		self._hover_row = -1
+		self._draw_rows()
+
+	def _on_table_key(self, event):
+		"""键盘导航：↑↓ 逐行 / PgUp PgDn 翻视口 / Home End 首末行。"""
+		total_rows = len(self._table_rows)
+		if total_rows == 0:
+			return
+		cur = self._last_clicked_row if 0 <= self._last_clicked_row < total_rows else -1
+		step = max(1, self._data_canvas.winfo_height() // self._row_height)
+		key = event.keysym
+		if key == "Home":
+			target = 0
+		elif key == "End":
+			target = total_rows - 1
+		elif key in ("Up", "Down", "Prior", "Next"):
+			delta = {"Up": -1, "Down": 1, "Prior": -step, "Next": step}[key]
+			target = 0 if cur < 0 else max(0, min(total_rows - 1, cur + delta))
+		else:
+			return
+		self._selected_rows = {target}
+		self._last_clicked_row = target
+		self._page = target // self._page_size
+		self._data_canvas.yview_moveto(0)
+		self._scroll_row_into_view(target)
+		self._draw_rows()
+
+	def _scroll_row_into_view(self, target: int):
+		page_start = self._page * self._page_size
+		page_end = min(page_start + self._page_size, len(self._table_rows))
+		full_h = max(1, (page_end - page_start) * self._row_height)
+		h = max(1, self._data_canvas.winfo_height())
+		y = (target - page_start) * self._row_height
+		top = self._data_canvas.canvasy(0)
+		if y < top:
+			self._data_canvas.yview_moveto(y / full_h)
+		elif y + self._row_height > top + h:
+			self._data_canvas.yview_moveto((y + self._row_height - h) / full_h)
+
+	def _header_tip_text(self, event) -> str:
+		x = self._header_canvas.canvasx(event.x)
+		total = 0
+		for i, w in enumerate(self._col_widths):
+			total += w
+			if x < total:
+				return _COL_TIPS.get(self._col_ids[i], "")
+		return ""
+
 	def _on_table_double_click(self, event):
 		"""Double-click a row to open the detail view for that stock."""
 		y = self._data_canvas.canvasy(event.y)
@@ -527,166 +662,6 @@ class LiveTableMixin:
 			code = row.get("code", "")
 			if code:
 				self._open_detail_for_stock(code)
-
-	def _populate_treeview(self, restore_page: bool = False):
-		if not self._current_model_key or not self.store.has_model(self._record_key()):
-			self._table_rows = []
-			self._all_rows = []
-			self._page = 0
-			self._draw_rows()
-			self.status_var.set("无数据，请点击'更新实盘'进行首次预测")
-			self._refresh_filter_status()
-			return
-
-		stocks = self.store.stock_records(self._record_key())
-		latest_date = self.store.dataset_latest_date(self._record_key())
-
-		# 开盘啦最近涨停归类（惰性索引；parquet 变更自动重载）。
-		kpl_hits = self.data.get_kpl_latest_hits()
-
-		# 当天状态数据日：与本模型记录对应的数据日期一致（当天状态 / KPL板数 /
-		# 5日涨幅均截至该日）；无模型日期时才回退数据集 meta 最新日期。
-		status_date = str(latest_date or "").replace("-", "")
-		status_date = status_date or str(
-			self.data.get_dataset_meta().get("latest_date", ""))[:10].replace("-", "")
-		limit_store = self.data.get_limit_reason_store()
-		up_codes = limit_store.codes_by_date("up", status_date) if status_date else set()
-		down_codes = limit_store.codes_by_date("down", status_date) if status_date else set()
-		suspended_codes = {c for c, since in self.data.get_suspended_stocks().items()
-						   if since.replace("-", "") <= status_date} if status_date else set()
-
-		# 末笔收益率口径：当天持股 / 当天刚卖 = 上一次买入价 → 当天收盘（价格口径，
-		# 不依赖被仿真日冻结的账户净值）；其余（早先已平仓）无当前末笔 → "--"。
-		model_date = str(latest_date or "").replace("-", "") or status_date
-		model_date_iso = (f"{model_date[:4]}-{model_date[4:6]}-{model_date[6:]}"
-						  if len(model_date) == 8 else "")
-
-		# Apply stock filter.
-		if self._stock_filter_code:
-			stocks = {k: v for k, v in stocks.items() if k == self._stock_filter_code}
-
-		self.status_var.set(f"模型: {self._current_model_key} | 数据日期: {latest_date} | 股票数: {len(stocks)}")
-
-		rows = []
-		for code, rec in stocks.items():
-			pos = int(rec.get("position", 0))
-			terminal_ret = float(rec.get("terminal_return", 0.0))
-			hist = rec.get("history") or []
-			just_sold = bool(hist) and hist[-1].get("action") == "sell" \
-				and str(hist[-1].get("date")) == model_date_iso
-			if pos > 0 or just_sold:
-				entry_price = float((rec.get("carry_state") or {}).get("entry_price") or 0.0)
-				close_now = (self.data.get_close_on(code, model_date)
-							 if (entry_price > 0 and model_date) else None)
-				last_trade_ret = (close_now / entry_price - 1.0) if close_now \
-					else rec.get("last_trade_return")
-			else:
-				last_trade_ret = None
-			last_action = rec.get("last_action", "observe")
-			probs = rec.get("last_action_probs", {})
-			trade_count = int(rec.get("trade_count", 0))
-			nav = float(rec.get("nav", 1.0))
-
-			# KPL题材: 取最近一次开盘啦涨停归类（实体化解析：复合组按 primary 实体）；
-			# 板数仅当该次涨停就是当天时显示。
-			pure_code = code.split(".", 1)[-1] if "." in code else code
-			kpl_theme = self._format_kpl_theme(kpl_hits.get(pure_code), status_date)
-			# 5日涨幅：截至当天状态数据日（close[t]/close[t-5]−1）。
-			gain5 = self.data.get_gain_over(code, status_date) if status_date else None
-
-			# 当天状态: 涨停/跌停优先，其次停牌，其余正常。
-			if pure_code in up_codes:
-				day_status = "涨停"
-			elif pure_code in down_codes:
-				day_status = "跌停"
-			elif pure_code in suspended_codes:
-				day_status = "停牌"
-			else:
-				day_status = "正常"
-
-			rows.append({
-				"_sort_key": terminal_ret,
-				"_terminal_ret": terminal_ret,
-				"_last_trade_ret": last_trade_ret,
-				"_nav": nav,
-				"_quality_score": rec.get("quality_score"),
-				"_prob_buy": float(probs.get('buy', 0)),
-				"_prob_sell": float(probs.get('sell', 0)),
-				"_prob_hold": float(probs.get('hold', 0)),
-				"_prob_observe": float(probs.get('observe', 0)),
-				"_trade_count": trade_count,
-				"_gain5": gain5,
-				"code": code,
-				"name": rec.get("name", ""),
-				"day_status": day_status,
-				"kpl_theme": kpl_theme,
-				"gain5": f"{gain5 * 100:+.2f}%" if gain5 is not None else "--",
-				"position": "持仓" if pos > 0 else "空仓",
-				"terminal_return": f"{terminal_ret * 100:+.2f}%",
-				"last_trade_return": f"{last_trade_ret * 100:+.2f}%" if last_trade_ret is not None else "--",
-				"quality_score": f"{rec['quality_score']:+.2f}" if rec.get("quality_score") is not None else "--",
-				"last_action": ACTION_DISPLAY.get(last_action, (last_action, ""))[0],
-				"prob_buy": f"{probs.get('buy', 0):.3f}",
-				"prob_sell": f"{probs.get('sell', 0):.3f}",
-				"prob_hold": f"{probs.get('hold', 0):.3f}",
-				"prob_observe": f"{probs.get('observe', 0):.3f}",
-				"trade_count": str(trade_count),
-				"nav": f"{nav:.4f}",
-			})
-
-		if self._sort_column and self._sort_column in self._col_ids:
-			key_map = {
-				"terminal_return": "_terminal_ret",
-				"last_trade_return": "_last_trade_ret",
-				"nav": "_nav",
-				"quality_score": "_quality_score",
-				"prob_buy": "_prob_buy",
-				"prob_sell": "_prob_sell",
-				"prob_hold": "_prob_hold",
-				"prob_observe": "_prob_observe",
-				"trade_count": "_trade_count",
-				"gain5": "_gain5",
-			}
-			internal_key = key_map.get(self._sort_column, self._sort_column)
-			rev = self._sort_reverse
-			rows.sort(
-				key=lambda r, k=internal_key: self._none_last(r.get(k), reverse=rev),
-				reverse=rev)
-		else:
-			rev = self._sort_reverse
-			rows.sort(
-				key=lambda r: self._none_last(r.get("_sort_key"), reverse=rev),
-				reverse=rev)
-		rows_before_filter = rows  # sorted, before any filters applied
-		# Cache master (unfiltered) rows for category switching.
-		self._master_rows = rows_before_filter
-		# Apply category filter (全市场 / 自选 / 涨停 / 跌停).
-		cat_codes = self._get_category_codes()
-		if cat_codes is not None:
-			rows_before_filter = [
-				r for r in rows_before_filter
-				if _normalize_code(r.get("code", "")) in cat_codes
-			]
-		rows = self._apply_column_filters(rows_before_filter)
-		# Cache category-filtered rows so column-filter changes can skip data reload.
-		self._all_rows = rows_before_filter
-		self._table_rows = rows
-		self._append_add_row_if_needed()
-		if restore_page and self._saved_table_state:
-			self._page = self._saved_table_state.get("page", 0)
-			self._selected_rows = set(self._saved_table_state.get("selected_rows", []))
-		else:
-			self._page = 0
-			self._selected_rows.clear()
-		self._draw_rows()
-		if restore_page and self._saved_table_state:
-			saved_yview = self._saved_table_state.get("yview")
-			if saved_yview is not None:
-				self._restore_scroll_offset(saved_yview)
-			self._saved_table_state = None
-		self._draw_header()
-		self._refresh_sidebar_categories()
-		self._refresh_filter_status()
 
 	def _save_table_view_state(self):
 		if hasattr(self, '_data_canvas') and self._data_canvas is not None:
@@ -774,11 +749,278 @@ class LiveTableMixin:
 			idx = self._col_ids.index(new_col)
 			self._col_widths[idx] = self._col_widths[idx] + delta
 
-	def _is_custom_watchlist_active(self) -> bool:
-		"""Return True if the active category is a user-defined watchlist."""
-		return self._active_category not in ("__all__", "__up__", "__down__")
-
 	def _append_add_row_if_needed(self):
-		"""Append a '+' sentinel row when viewing a custom watchlist."""
-		if self._is_custom_watchlist_active():
-			self._table_rows.append(_ADD_ROW_SENTINEL)
+		"""宿主钩子：自选分类视图下追加「+ 加自选」哨兵行（默认无；实盘页覆写）。"""
+		pass
+
+	# ---------- 列筛选（表头 F 图标） ----------
+	def _filter_column_text(self, text: str, pattern: str, match_type: str) -> bool:
+		text = str(text or "").lower()
+		pattern = str(pattern or "").strip().lower()
+		if pattern == "":
+			return True
+		if match_type == "exact":
+			return text == pattern
+		if match_type == "startswith":
+			return text.startswith(pattern)
+		if match_type == "endswith":
+			return text.endswith(pattern)
+		return pattern in text
+
+	def _apply_column_filters(self, rows):
+		active_filters = [s for s in self._col_filter_states.values() if s.get("enabled")]
+		if not active_filters:
+			return rows
+
+		filtered = []
+		for row in rows:
+			# Always keep the '+' add-row sentinel.
+			if isinstance(row, dict) and row.get("__add_row__"):
+				filtered.append(row)
+				continue
+			keep = True
+			for col_id, state in self._col_filter_states.items():
+				if not state.get("enabled"):
+					continue
+				filter_type = state.get("filter_type", "text")
+				if filter_type == "number":
+					raw_key = {
+						"terminal_return": "_terminal_ret",
+						"last_trade_return": "_last_trade_ret",
+						"nav": "_nav",
+						"prob_buy": "_prob_buy",
+						"prob_sell": "_prob_sell",
+						"prob_hold": "_prob_hold",
+						"prob_observe": "_prob_observe",
+						"trade_count": "_trade_count",
+						"gain5": "_gain5",
+					}.get(col_id, col_id)
+					raw_value = row.get(raw_key)
+					if raw_value is None:
+						keep = False
+						break
+					min_text = str(state.get("min", "")).strip()
+					max_text = str(state.get("max", "")).strip()
+					try:
+						if min_text:
+							min_val = float(min_text)
+							if raw_value < min_val:
+								keep = False
+								break
+						if max_text:
+							max_val = float(max_text)
+							if raw_value > max_val:
+								keep = False
+								break
+					except ValueError:
+						keep = False
+						break
+				else:
+					pattern = state.get("text", "")
+					if not self._filter_column_text(row.get(col_id, ""), pattern, state.get("match_type", "contains")):
+						keep = False
+						break
+			if keep:
+				filtered.append(row)
+		return filtered
+
+	def _refresh_column_filter(self):
+		"""Re-apply column filters + sort to cached rows (no store reload)."""
+		if not self._all_rows:
+			self._table_rows = []
+			self._append_add_row_if_needed()
+			self._page = 0
+			self._selected_rows.clear()
+			self._data_canvas.yview_moveto(0)
+			self._draw_rows()
+			self._draw_header()
+			self._refresh_filter_status()
+			return
+		# Re-sort cached rows by current sort column/direction.
+		if self._sort_column in self._col_ids:
+			key_map = {
+				"terminal_return": "_terminal_ret",
+				"last_trade_return": "_last_trade_ret",
+				"nav": "_nav",
+				"prob_buy": "_prob_buy",
+				"prob_sell": "_prob_sell",
+				"prob_hold": "_prob_hold",
+				"prob_observe": "_prob_observe",
+				"trade_count": "_trade_count",
+				"gain5": "_gain5",
+			}
+			internal_key = key_map.get(self._sort_column, self._sort_column)
+			rev = self._sort_reverse
+			self._all_rows.sort(
+				key=lambda r, k=internal_key: self._none_last(r.get(k), reverse=rev),
+				reverse=rev)
+		filtered = self._apply_column_filters(self._all_rows)
+		self._table_rows = filtered
+		self._append_add_row_if_needed()
+		self._page = 0
+		self._selected_rows.clear()
+		self._data_canvas.yview_moveto(0)
+		self._draw_rows()
+		self._draw_header()
+		self._refresh_filter_status()
+
+	def _open_column_filter_dialog(self, col_id: str):
+		col_index = self._col_ids.index(col_id)
+		col_label = self._col_labels[col_index]
+		state = dict(self._col_filter_states.get(col_id, {}))
+		sort_reverse = tk.BooleanVar(value=state.get("sort_reverse", self._sort_reverse))
+		filter_type = FILTER_COLUMN_TYPES.get(col_id, "text")
+		min_value = tk.StringVar(value=state.get("min", ""))
+		max_value = tk.StringVar(value=state.get("max", ""))
+		match_type = tk.StringVar(value=state.get("match_type", "contains"))
+		parent = self._data_canvas.winfo_toplevel()
+
+		dialog, card = create_styled_dialog(parent, title=f"{col_label} 列筛选", width=620, height=340)
+
+		head = ctk.CTkFrame(card, fg_color=CTkColors.CARD_BG)
+		head.pack(fill=X, pady=(18, 12))
+		ctk.CTkLabel(
+			head, text=f"{col_label} 筛选与排序", fg_color=CTkColors.CARD_BG,
+			text_color=CTkColors.TEXT, font=(FONT_FAMILY, 16, "bold")).pack(anchor="w")
+
+		sort_frame = ctk.CTkFrame(card, fg_color=CTkColors.CARD_BG)
+		sort_frame.pack(fill=X, pady=(0, 12))
+		ctk.CTkLabel(
+			sort_frame, text="排序方向", fg_color=CTkColors.CARD_BG, text_color=CTkColors.TEXT,
+			font=(FONT_FAMILY, 13, "bold")).pack(side=LEFT)
+		radio_asc = ctk.CTkRadioButton(
+			sort_frame, text="升序", variable=sort_reverse, value=False,
+			fg_color=CTkColors.CARD_BG, border_color=CTkColors.BORDER,
+			hover_color=CTkColors.ACCENT, text_color=CTkColors.TEXT,
+			font=(FONT_FAMILY, 13))
+		radio_desc = ctk.CTkRadioButton(
+			sort_frame, text="降序", variable=sort_reverse, value=True,
+			fg_color=CTkColors.CARD_BG, border_color=CTkColors.BORDER,
+			hover_color=CTkColors.ACCENT, text_color=CTkColors.TEXT,
+			font=(FONT_FAMILY, 13))
+		radio_asc.pack(side=LEFT, padx=(18, 0))
+		radio_desc.pack(side=LEFT, padx=(18, 0))
+
+		conditions_frame = ctk.CTkFrame(card, fg_color=CTkColors.CARD_BG)
+		conditions_frame.pack(fill=X, pady=(0, 8))
+		if filter_type == "number":
+			min_label = ctk.CTkLabel(conditions_frame, text="最小值", fg_color=CTkColors.CARD_BG, text_color=CTkColors.TEXT, font=(FONT_FAMILY, 13, "bold"))
+			min_label.grid(row=0, column=0, sticky="w")
+			min_entry = create_entry(conditions_frame, textvariable=min_value, width=14)
+			min_entry.grid(row=0, column=1, padx=(8, 24), sticky="w")
+			max_label = ctk.CTkLabel(conditions_frame, text="最大值", fg_color=CTkColors.CARD_BG, text_color=CTkColors.TEXT, font=(FONT_FAMILY, 13, "bold"))
+			max_label.grid(row=0, column=2, sticky="w")
+			max_entry = create_entry(conditions_frame, textvariable=max_value, width=14)
+			max_entry.grid(row=0, column=3, padx=(8, 0), sticky="w")
+
+			def _has_filter_content():
+				return bool(min_value.get().strip() or max_value.get().strip())
+		else:
+			match_label = ctk.CTkLabel(conditions_frame, text="匹配方式", fg_color=CTkColors.CARD_BG, text_color=CTkColors.TEXT, font=(FONT_FAMILY, 13, "bold"))
+			match_label.grid(row=0, column=0, sticky="w")
+			match_menu = ctk.CTkComboBox(conditions_frame, variable=match_type, state="readonly", values=["contains", "exact", "startswith", "endswith"], width=180)
+			match_menu.grid(row=0, column=1, padx=(8, 24), sticky="w")
+			text_label = ctk.CTkLabel(conditions_frame, text="文本", fg_color=CTkColors.CARD_BG, text_color=CTkColors.TEXT, font=(FONT_FAMILY, 13, "bold"))
+			text_label.grid(row=0, column=2, sticky="w")
+			text_entry = create_pinyin_entry(conditions_frame, font=(FONT_FAMILY, 13))
+			text_entry.grid(row=0, column=3, padx=(8, 0), sticky="w")
+			text_entry.set_text(state.get("text", ""))
+
+			def _has_filter_content():
+				return bool(text_entry.get().strip())
+
+		button_row = ctk.CTkFrame(card, fg_color=CTkColors.CARD_BG)
+		button_row.pack(fill=X, pady=(18, 0))
+
+		def apply_filter():
+			# Auto-enable when filter content is non-empty; disable when empty.
+			has_content = _has_filter_content()
+			state["enabled"] = has_content
+			state["sort_reverse"] = sort_reverse.get()
+			state["filter_type"] = filter_type
+			state["min"] = min_value.get().strip()
+			state["max"] = max_value.get().strip()
+			state["match_type"] = match_type.get()
+			if filter_type == "number":
+				state["text"] = ""
+			else:
+				state["text"] = text_entry.get().strip()
+			if not has_content:
+				self._col_filter_states.pop(col_id, None)
+			else:
+				self._col_filter_states[col_id] = state
+			self._sort_column = col_id
+			self._sort_reverse = sort_reverse.get()
+			dialog.destroy()
+			self._refresh_column_filter()
+
+		def clear_filter():
+			min_value.set("")
+			max_value.set("")
+			match_type.set("contains")
+			if filter_type != "number":
+				text_entry.set_text("")
+			state.clear()
+			self._col_filter_states.pop(col_id, None)
+			self._sort_column = col_id
+			self._sort_reverse = sort_reverse.get()
+			dialog.destroy()
+			self._refresh_column_filter()
+
+		clear_btn = ctk.CTkButton(button_row, text="清除筛选", command=clear_filter, fg_color=CTkColors.CARD_ALT_BG, text_color=CTkColors.TEXT, font=(FONT_FAMILY, 12, "bold"))
+		clear_btn.pack(side=LEFT)
+		apply_btn = ctk.CTkButton(button_row, text="应用", command=apply_filter, fg_color=CTkColors.BTN_PRIMARY_BG, text_color=CTkColors.BTN_PRIMARY_TEXT, font=(FONT_FAMILY, 12, "bold"))
+		apply_btn.pack(side=RIGHT)
+		finalize_styled_dialog(parent, dialog, 520, 320, focus_widget=apply_btn)
+		dialog.bind("<Escape>", lambda e: dialog.destroy())
+		dialog.bind("<Return>", lambda _event: apply_filter())
+		dialog.wait_window()
+
+
+class StockTable(StockTableMixin):
+	"""独立组件入口：实盘页同款股票列表（同表头/同数据/同 UI）。
+
+	用法：``StockTable(parent)`` 构建；``set_rows(rows)`` 换数据源（行 dict 由
+	``Lushan.app.live.common.build_live_rows`` 构建）；双击/右键/加自选走构造回调。
+	"""
+
+	def __init__(self, parent, col_defs=None, row_height: int = 56,
+				 on_double_click=None, on_right_click=None, on_add_row=None):
+		self.on_double_click = on_double_click
+		self.on_right_click = on_right_click
+		self.on_add_row = on_add_row
+		self.rows = []
+		self._saved_table_state = None
+		# _build_table 依赖的宿主状态（实盘页在 LiveTab.__init__ 初始化）。
+		self._selected_rows = set()
+		self._last_clicked_row = -1
+		self._sort_column = None
+		self._sort_reverse = False
+		self._col_filter_states = {}
+		self._page = 0
+		self._page_size = 100
+		self._page_sizes = [50, 100, 200, 500]
+		self._build_table(parent, col_defs=col_defs or DEFAULT_COLS, row_height=row_height)
+
+	def set_rows(self, rows):
+		"""换数据源：走列筛选/排序管线（_refresh_column_filter），筛选跨刷新保留。"""
+		self._all_rows = list(rows)
+		self._last_clicked_row = -1
+		self._refresh_column_filter()
+		self.rows = list(self._table_rows)
+
+	# ---- 宿主钩子 ----
+	def _open_detail_for_stock(self, code):
+		if self.on_double_click and code:
+			self.on_double_click(str(code))
+
+	def _on_table_right_click(self, event):
+		if self.on_right_click:
+			self.on_right_click(event)
+
+	def _open_add_to_watchlist_picker(self):
+		if self.on_add_row:
+			self.on_add_row()
+
+	def _refresh_filter_status(self):
+		pass

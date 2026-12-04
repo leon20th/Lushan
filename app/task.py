@@ -160,10 +160,9 @@ class KlineBootCampApp:
 		from Lushan.app.training import TrainingTab
 		from Lushan.app.live import LiveTab
 		from Lushan.app.live_quality import QualityTab
-		from Lushan.app.theme_pool import ThemePoolTab
 
 		# --- Chrome-style tab bar ---
-		self._tab_names = ["实盘", "训练", "质量分", "题材池"]
+		self._tab_names = ["实盘", "训练", "质量分"]
 		self._current_tab = "实盘"
 		self._tab_buttons = {}
 		self._tab_views = {}
@@ -199,20 +198,18 @@ class KlineBootCampApp:
 		self._tab_content_frame = ctk.CTkFrame(self.root, fg_color=CTkColors.TAB_ACTIVE_BG, corner_radius=0)
 		self._tab_content_frame.pack(fill="both", expand=True)
 
-		# Create views for each tab.
-		for name in self._tab_names:
+		# Create views for each tab（题材池 = 实盘页子页面，无独立视图）。
+		for name in ("实盘", "训练", "质量分"):
 			view = ctk.CTkFrame(self._tab_content_frame, fg_color=CTkColors.TAB_ACTIVE_BG, corner_radius=0)
 			self._tab_views[name] = view
 
 		self.live_tab_view = self._tab_views["实盘"]
 		self.training_tab_view = self._tab_views["训练"]
 		self.quality_tab_view = self._tab_views["质量分"]
-		self.theme_pool_tab_view = self._tab_views["题材池"]
 
 		self.training_tab = TrainingTab(self.training_tab_view, self)
 		self.live_tab = LiveTab(self.live_tab_view, self)
 		self.quality_tab = QualityTab(self.quality_tab_view, self)
-		self.theme_pool_tab = ThemePoolTab(self.theme_pool_tab_view, self)
 
 		# Show initial tab.
 		self._tab_views["实盘"].pack(fill="both", expand=True)

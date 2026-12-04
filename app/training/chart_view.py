@@ -2,7 +2,7 @@
 # -*- coding: utf-8 -*-
 """训练图表视图 mixin: 图表构建 / 主题 / 重绘 / 点击."""
 
-from tkinter import BOTH, LEFT, TOP
+from tkinter import BOTH, LEFT, TOP, X
 import tkinter as tk
 import customtkinter as ctk
 
@@ -51,6 +51,15 @@ class ChartViewMixin:
 		self.subchart_option.pack(side=LEFT)
 
 	def _build_chart_area(self, parent: tk.Widget):
+		self._hover_var = tk.StringVar(value="")
+		hover_bar = ctk.CTkFrame(parent, fg_color=CTkColors.CHART_WRAP_BG, height=26)
+		hover_bar.pack(side=TOP, fill=X)
+		hover_bar.pack_propagate(False)
+		ctk.CTkLabel(
+			hover_bar, textvariable=self._hover_var, anchor="w",
+			text_color=CTkColors.TEXT, fg_color=CTkColors.CHART_WRAP_BG,
+			font=(FONT_FAMILY, 11)).pack(side=LEFT, padx=6)
+
 		chart_card = ctk.CTkFrame(parent, fg_color=CTkColors.CHART_WRAP_BG, border_width=1, border_color=CTkColors.BORDER_SOFT)
 		chart_card.pack(side=TOP, fill=BOTH, expand=True)
 
@@ -75,6 +84,7 @@ class ChartViewMixin:
 			on_theme_change=self._on_chart_theme_changed)
 		self.canvas.widget.pack(side=TOP, fill=BOTH, expand=True)
 		self.chart_renderer = ChartRenderer(self.figure, self.ax_price, self.ax_volume, self.ax_macd, self.canvas)
+		self.chart_renderer.on_hover = self._on_kline_hover
 		self.canvas.mpl_connect("button_press_event", self._on_chart_click)
 		self._build_bottom_info(chart_card)
 
@@ -142,3 +152,7 @@ class ChartViewMixin:
 
 	def _show_limit_reason_for_hit(self, hit: dict):
 		show_limit_reason(self.app.root, self.app.limit_reason_store, self.code, self.stock_name, hit)
+
+	def _on_kline_hover(self, text):
+		"""悬停K线 → K线框上面信息栏展示该K线信息。"""
+		self._hover_var.set(text or "")
