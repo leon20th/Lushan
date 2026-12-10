@@ -44,6 +44,7 @@ logger = get_logger("Lushan.ui.stock_table")
 DEFAULT_COLS = [
 	("code", "代码", 100), ("name", "名称", 130), ("day_status", "当天状态", 90),
 	("kpl_theme", "KPL题材", 180), ("gain5", "5日涨幅", 90),
+	("day_change", "当天涨幅", 90),
 	("position", "持仓", 80),
 	("terminal_return", "总收益率", 130), ("last_trade_return", "末笔收益率", 130),
 	("quality_score", "质量分", 90),
@@ -60,6 +61,7 @@ _COL_TIPS = {
 	"day_status": "当天涨跌停 / 停牌状态",
 	"kpl_theme": "开盘啦涨停题材归类（板数仅当天涨停时显示）",
 	"gain5": "最近 5 个交易日累计涨幅",
+	"day_change": "当天涨幅（c1430 实盘=14:30 口径）",
 	"position": "当前持仓状态",
 	"terminal_return": "总收益率：实盘仿真账户累计收益率",
 	"last_trade_return": "末笔收益率：最近一笔买入 → 当前/卖出的收益率",
@@ -180,6 +182,7 @@ class StockTableMixin:
 		self._data_canvas.bind("<Key>", self._on_table_key)
 		self._data_canvas.configure(takefocus=True)
 		self._header_tip = ToolTip(self._header_canvas, self._header_tip_text)
+		self._cell_tip = ToolTip(self._data_canvas, self._cell_tip_from_event)
 
 		# Pagination bar.
 		pager = ctk.CTkFrame(container, fg_color=CTkColors.TOPBAR_BG, height=52)
@@ -307,12 +310,12 @@ class StockTableMixin:
 					anchor="c",
 					tags=(f"filter_{i}"))
 
-			self._header_canvas.tag_bind(f"col_{i}", "<Button-1>", lambda e, c=col_id: self._sort_by_column(c))
-			self._header_canvas.tag_bind(f"col_{i}", "<Enter>", lambda e: self._header_canvas.configure())
-			self._header_canvas.tag_bind(f"col_{i}", "<Leave>", lambda e: self._header_canvas.configure(cursor=""))
-			self._header_canvas.tag_bind(f"filter_{i}", "<Button-1>", lambda e, c=col_id: self._open_column_filter_dialog(c))
-			self._header_canvas.tag_bind(f"filter_{i}", "<Enter>", lambda e: self._header_canvas.configure())
-			self._header_canvas.tag_bind(f"filter_{i}", "<Leave>", lambda e: self._header_canvas.configure(cursor=""))
+			self._header_canvas.tag_bind(f"col_{i}", "<Button-1>", lambda _e=None, c=col_id: self._sort_by_column(c))
+			self._header_canvas.tag_bind(f"col_{i}", "<Enter>", lambda _e=None: self._header_canvas.configure())
+			self._header_canvas.tag_bind(f"col_{i}", "<Leave>", lambda _e=None: self._header_canvas.configure(cursor=""))
+			self._header_canvas.tag_bind(f"filter_{i}", "<Button-1>", lambda _e=None, c=col_id: self._open_column_filter_dialog(c))
+			self._header_canvas.tag_bind(f"filter_{i}", "<Enter>", lambda _e=None: self._header_canvas.configure())
+			self._header_canvas.tag_bind(f"filter_{i}", "<Leave>", lambda _e=None: self._header_canvas.configure(cursor=""))
 
 			x += w
 			total_w += w
@@ -643,6 +646,31 @@ class StockTableMixin:
 				return _COL_TIPS.get(self._col_ids[i], "")
 		return ""
 
+	def _cell_tip_from_event(self, event) -> str:
+		"""ToolTip 文本回调：按悬停坐标取行/列，KPL题材列返回涨停详细原因。"""
+		y = self._data_canvas.canvasy(event.y)
+		row_idx = self._page * self._page_size + int(y // self._row_height)
+		if not (0 <= row_idx < len(self._table_rows)):
+			return ""
+		x = self._data_canvas.canvasx(event.x)
+		total, col_id = 0, ""
+		for i, w in enumerate(self._col_widths):
+			total += w
+			if x < total:
+				col_id = self._col_ids[i]
+				break
+		row = self._table_rows[row_idx]
+		if not isinstance(row, dict):
+			return ""
+		return self._cell_tip_text(row, col_id)
+
+	def _cell_tip_text(self, row: dict, col_id: str) -> str:
+		"""单元格悬停提示扩展点；KPL题材列 = 涨停详细原因（特征表直读）。"""
+		if col_id == "kpl_theme":
+			from Lushan.app.live.common import limit_reason_tip
+			return limit_reason_tip(str(row.get("code", "")))
+		return ""
+
 	def _on_table_double_click(self, event):
 		"""Double-click a row to open the detail view for that stock."""
 		y = self._data_canvas.canvasy(event.y)
@@ -726,6 +754,7 @@ class StockTableMixin:
 				key=lambda r, k=internal_key: self._none_last(r.get(k), reverse=rev),
 				reverse=rev)
 			self._table_rows = data_rows + add_rows
+			self.rows = list(self._table_rows)   # 同步对外行快照（详情页顺序）
 			self._selected_rows.clear()
 			self._page = 0
 			self._data_canvas.yview_moveto(0)
@@ -829,6 +858,7 @@ class StockTableMixin:
 		if not self._all_rows:
 			self._table_rows = []
 			self._append_add_row_if_needed()
+			self.rows = list(self._table_rows)   # 同步对外行快照（详情页顺序）
 			self._page = 0
 			self._selected_rows.clear()
 			self._data_canvas.yview_moveto(0)
@@ -857,6 +887,7 @@ class StockTableMixin:
 		filtered = self._apply_column_filters(self._all_rows)
 		self._table_rows = filtered
 		self._append_add_row_if_needed()
+		self.rows = list(self._table_rows)   # 同步对外行快照（详情页顺序）
 		self._page = 0
 		self._selected_rows.clear()
 		self._data_canvas.yview_moveto(0)
@@ -1015,8 +1046,28 @@ class StockTable(StockTableMixin):
 			self.on_double_click(str(code))
 
 	def _on_table_right_click(self, event):
+		# 右键选中该行（不在已选集则独选），再交宿主弹菜单（与实盘页同语义）。
+		y = self._data_canvas.canvasy(event.y)
+		row_in_page = int(y // self._row_height)
+		page_start = self._page * self._page_size
+		page_end = min(page_start + self._page_size, len(self._table_rows))
+		if 0 <= row_in_page < page_end - page_start:
+			clicked = page_start + row_in_page
+			if not (isinstance(self._table_rows[clicked], dict)
+					and self._table_rows[clicked].get("__add_row__")):
+				if clicked not in self._selected_rows:
+					self._selected_rows = {clicked}
+					self._last_clicked_row = clicked
+					self._draw_rows()
 		if self.on_right_click:
 			self.on_right_click(event)
+
+	def selected_codes(self) -> list:
+		"""当前选中行的股票代码（右键菜单等宿主场景用）。"""
+		codes = [self._table_rows[i].get("code", "")
+				 for i in sorted(self._selected_rows)
+				 if 0 <= i < len(self._table_rows)]
+		return [c for c in codes if c]
 
 	def _open_add_to_watchlist_picker(self):
 		if self.on_add_row:

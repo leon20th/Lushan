@@ -196,6 +196,11 @@ class LiveTab(LiveSidebarMixin, LiveTableMixin, LiveFiltersMixin, LiveTableMenuM
 		stats_bar = ctk.CTkFrame(self.parent, fg_color=CTkColors.SHELL_BG, height=22)
 		stats_bar.pack(side=TOP, fill=X, padx=(16, 16), pady=(0, 2))
 		stats_bar.pack_propagate(False)
+		self._snap_var = StringVar(value="")
+		ctk.CTkLabel(
+			stats_bar, textvariable=self._snap_var,
+			fg_color=CTkColors.CARD_ALT_BG, text_color=CTkColors.ACCENT_TEXT,
+			font=(FONT_FAMILY, 11, "bold")).pack(side=LEFT)
 		self._stats_var = StringVar(value="")
 		ctk.CTkLabel(
 			stats_bar, textvariable=self._stats_var,
@@ -472,6 +477,8 @@ class LiveTab(LiveSidebarMixin, LiveTableMixin, LiveFiltersMixin, LiveTableMenuM
 		"""更新快照统计条：空仓模式只报记录侧计数（账户信息隐藏）；
 		资金池口径显示组合账本统计，单票资金显示逐票快照统计。"""
 		key = self._record_key()
+		mark = "(1430)" if self.store.model_meta(key).get("c1430") else ""
+		self._snap_var.set("")
 		if not key or not self.store.has_model(key):
 			self._stats_var.set("尚无实盘数据 — 点击右上角「更新实盘」用当前模型生成。")
 			return
@@ -479,10 +486,11 @@ class LiveTab(LiveSidebarMixin, LiveTableMixin, LiveFiltersMixin, LiveTableMenuM
 		if not stats["n"]:
 			self._stats_var.set("尚无实盘数据。")
 			return
+		self._snap_var.set(f"快照 {stats['latest']}{mark}")
 		if self._live_mode == LIVE_MODE_FLAT:
 			# 空仓模式：收益/净值不计（置0/空），账户信息隐藏，只报记录侧计数。
 			self._stats_var.set(
-				f"空仓模式（每天空仓起始，收益不计）· 快照 {stats['latest']} · 股票 {stats['n']} · "
+				f"空仓模式（每天空仓起始，收益不计）· 股票 {stats['n']} · "
 				f"持仓 {stats['held']} · 最新日买 {stats['buys']} / 卖 {stats['sells']}")
 			return
 		meta = self.store.model_meta(key)
@@ -502,7 +510,7 @@ class LiveTab(LiveSidebarMixin, LiveTableMixin, LiveFiltersMixin, LiveTableMenuM
 			)
 			return
 		self._stats_var.set(
-			f"快照 {stats['latest']} · 股票 {stats['n']} · 持仓 {stats['held']} · "
+			f"股票 {stats['n']} · 持仓 {stats['held']} · "
 			f"最新日买 {stats['buys']} / 卖 {stats['sells']} · "
 			f"均收益 {stats['mean_ret'] * 100:+.2f}% · 正收益 {stats['pos_ratio'] * 100:.0f}% · "
 			f"均交易 {stats['mean_trades']:.1f} 次"

@@ -210,12 +210,12 @@ class LiveSidebarMixin:
 			anchor="w",
 		)
 		lbl.pack(side=LEFT, fill=X, expand=True)
-		lbl.bind("<Button-1>", lambda e, cid=cat_id: self._on_category_click(cid))
-		btn_frame.bind("<Button-1>", lambda e, cid=cat_id: self._on_category_click(cid))
-		inner.bind("<Button-1>", lambda e, cid=cat_id: self._on_category_click(cid))
+		lbl.bind("<Button-1>", lambda e=None, cid=cat_id: self._on_category_click(cid))
+		btn_frame.bind("<Button-1>", lambda e=None, cid=cat_id: self._on_category_click(cid))
+		inner.bind("<Button-1>", lambda e=None, cid=cat_id: self._on_category_click(cid))
 		# Right-click context menu on sidebar category buttons.
 		for w in (lbl, btn_frame, inner):
-			w.bind("<Button-3>", lambda e, cid=cat_id: self._on_sidebar_right_click(e, cid))
+			w.bind("<Button-3>", lambda e=None, cid=cat_id: self._on_sidebar_right_click(e, cid) if e is not None else None)
 
 		del_btn = None
 		if deletable:
@@ -224,7 +224,7 @@ class LiveSidebarMixin:
 				text_color=CTkColors.MUTED,
 				font=(FONT_FAMILY, 11), cursor="hand2")
 			del_btn.pack(side=RIGHT, padx=(4, 0))
-			del_btn.bind("<Button-1>", lambda e, cid=cat_id: self._on_delete_watchlist(cid))
+			del_btn.bind("<Button-1>", lambda e=None, cid=cat_id: self._on_delete_watchlist(cid))
 
 		self._cat_buttons[cat_id] = {"frame": btn_frame, "label": lbl, "del_btn": del_btn}
 

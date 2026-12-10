@@ -38,6 +38,7 @@ class ThemePoolData:
 		self._loaded = False
 		self._load_err = None
 		self._pos_cache = {}
+		self._ld_by = None
 
 	def ensure_base(self):
 		"""加载小表（entities/members/state）+ 交易日历；放后台线程调用。"""
@@ -56,6 +57,10 @@ class ThemePoolData:
 			.apply(lambda s: sorted(set(int(e) for e in set(s)))).to_dict()
 		self._state = pd.read_parquet(f"{HOT}/theme_state_causal.parquet")
 		self._amt = pd.read_parquet(f"{HOT}/theme_amt_share.parquet")
+		al = pd.read_parquet(f"{B}/kpl_theme_aliases.parquet",
+							 columns=["entity_id", "zs_name"])
+		self._alias = al.groupby("entity_id")["zs_name"] \
+			.apply(lambda s: sorted(set(map(str, s)))).to_dict()
 		# 「非池子题材」= 全市场股票 - 有题材归属的股票（按池子把所有股票分开展示）。
 		# 注意代码空间：members/wave 用 6 位码，get_code_list() 是 sh.xxxxxx ⇒ 取后缀对齐。
 		pooled = set(mem.code)
@@ -87,6 +92,23 @@ class ThemePoolData:
 	def pool_name(self, entity_id) -> str:
 		return str(self._ent.loc[int(entity_id), "name_cur"])
 
+	def pool_keywords(self, pool_key):
+		"""池级快讯匹配词：当前名+历史名（含括号内外拆分，如「数字经济(量子科技)」）。"""
+		if pool_key == NON_POOL:
+			return []
+		names = list(self._alias.get(int(pool_key), [])) + [self.pool_name(pool_key)]
+		kws = set()
+		for n in names:
+			n = str(n).replace("（", "(").replace("）", ")").strip()
+			if not n:
+				continue
+			kws.add(n)
+			if "(" in n and n.endswith(")"):
+				outer = n.split("(", 1)[0].strip()
+				inner = n[n.index("(") + 1:-1].strip()
+				kws.update(x for x in (outer, inner) if x)
+		return sorted(kws, key=len, reverse=True)
+
 	def pools(self):
 		"""[(entity_id, 名称, 成员数)]，成员数降序。"""
 		rows = [(int(e), str(r["name_cur"]), len(self._pool_stocks.get(e, ())))
@@ -115,6 +137,41 @@ class ThemePoolData:
 						   & (self._mem_full.trade_date_idx <= int(upto))]
 		g = m.groupby("code").trade_date_idx.min().sort_values()
 		return [(c, int(t)) for c, t in g.items()]
+
+	def display_pools(self, upto=None, tol=2, use_ld=True):
+		"""展示口径活跃池 {entity_id: 本波起点 tdi}（2026-12-09 用户定：跌停续池+容忍2）。
+
+		进池 = 涨停归因事件；续池 = 归因事件 或 池内成员当日跌停（仅续不进池）；
+		连续 ≤tol 个零事件日不断池，超了整池清零重开。仅展示层使用——特征链
+		theme_state_causal 的 w_* 口径不动（训练特征红线）。
+		扫描窗 [upto-750, upto]：tol=2 的存活波极少跨 3 年，超窗起点夹到窗口边。
+		"""
+		upto = int(self.latest_tdi() if upto is None else upto)
+		if self._ld_by is None:
+			_e = pd.read_parquet(f"{HOT}/stock_day_event.parquet",
+											columns=["tdi", "code", "ch"])
+			self._ld_by = {t: set(g.code) for t, g in _e[_e.ch == 1].groupby("tdi")}
+		by_ent = {int(e): {int(t): set(g.code) for t, g in ge.groupby("trade_date_idx")}
+						for e, ge in self._mem_full.groupby("entity_id")}
+		w0 = max(0, upto - 750)
+		out = {}
+		for e, by in by_ent.items():
+			pool, start, gap, alive = set(), None, 0, False
+			for t in range(max(w0, min(by)), upto + 1):
+				entrants = by.get(t, set())
+				keep = ((pool | entrants) & self._ld_by.get(t, set())) if use_ld else set()
+				if entrants or keep:
+					if not alive:
+						start, alive = t, True
+					gap = 0
+					pool |= entrants
+				elif alive:
+					gap += 1
+					if gap > tol:
+						start, alive, pool = None, False, set()
+			if alive:
+				out[e] = start
+		return out
 
 	def amt_share(self, pool_key, t0, t1):
 		"""池成交额占大盘比例（特征 amt_share 口径，theme_amt_share 每日追新）→

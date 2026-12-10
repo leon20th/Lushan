@@ -56,6 +56,7 @@ class ChartRenderer:
 		self._hover_idx = None
 		self._hover_cursors: list = []
 		self.on_hover = None  # 回调 on_hover(text|None)：信息展示在K线框上面一栏
+		self.on_hover_bar = None  # 回调 on_hover_bar(date_label, event|None)：K线悬浮窗（操作+概率）
 		self.canvas.mpl_connect("motion_notify_event", self._on_hover_motion)
 		self.canvas.mpl_connect("axes_leave_event", self._on_hover_leave)
 
@@ -381,6 +382,8 @@ class ChartRenderer:
 		if not 0 <= i < len(df):
 			if self.on_hover:
 				self.on_hover(None)
+			if self.on_hover_bar:
+				self.on_hover_bar(None, None)
 			self.canvas.draw_idle()
 			return
 		self._hover_idx = i
@@ -406,6 +409,8 @@ class ChartRenderer:
 		]
 		if self.on_hover:
 			self.on_hover(text)
+		if self.on_hover_bar:
+			self.on_hover_bar(date_label, event)
 		self.canvas.draw_idle()
 
 	def _on_hover_leave(self, _event):
@@ -414,6 +419,8 @@ class ChartRenderer:
 		self._clear_hover()
 		if self.on_hover:
 			self.on_hover(None)
+		if self.on_hover_bar:
+			self.on_hover_bar(None, None)
 		self.canvas.draw_idle()
 
 	# ---------- Trade markers (human + machine) ----------

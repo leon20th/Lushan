@@ -43,6 +43,9 @@ class LiveDetailView(StockListMixin, ChartPanelMixin):
 		self.store = store
 		self.data = DataManager()
 		self.model_key = model_key
+		self._c1430 = bool(store.model_meta(model_key).get("c1430"))
+		self._caliber_tag = "-1430" if self._c1430 else ""
+		self._cal_date = "(1430)" if self._c1430 else ""
 		self.chart_theme_key = chart_theme_key
 		self._on_back = on_back
 		self._initial_code = initial_code
@@ -89,7 +92,17 @@ class LiveDetailView(StockListMixin, ChartPanelMixin):
 		ctk.CTkLabel(
 			topbar, textvariable=self._title_var,
 			fg_color=CTkColors.TOPBAR_BG, text_color=CTkColors.ACCENT_TEXT,
-			font=(FONT_FAMILY, 13, "bold")).pack(side=LEFT, padx=(8, 16))
+			font=(FONT_FAMILY, 13, "bold")).pack(side=LEFT, padx=(8, 0))
+		if self._c1430:
+			ctk.CTkLabel(
+				topbar, text=self._caliber_tag,
+				fg_color=CTkColors.CARD_ALT_BG, text_color=CTkColors.ACCENT_TEXT,
+				font=(FONT_FAMILY, 13, "bold")).pack(side=LEFT, padx=(6, 16))
+		self._detail_date_var = StringVar(value="")
+		ctk.CTkLabel(
+			topbar, textvariable=self._detail_date_var,
+			fg_color=CTkColors.CARD_ALT_BG, text_color=CTkColors.ACCENT_TEXT,
+			font=(FONT_FAMILY, 12, "bold")).pack(side=LEFT, padx=(0, 8))
 
 		self._detail_status_var = StringVar(value="正在加载数据…")
 		ctk.CTkLabel(
@@ -228,16 +241,18 @@ class LiveDetailView(StockListMixin, ChartPanelMixin):
 			def _f(v, d=0.0):
 				return float(v) if isinstance(v, (int, float)) else d
 
+			self._detail_date_var.set(f"日期: {self._last_date}{self._cal_date}")
 			self._detail_status_var.set(
-				f"组合口径 · 日期: {self._last_date} | N={meta.get('n_slots', '-')} | "
+				f"组合口径 · N={meta.get('n_slots', '-')} | "
 				f"净值 {_f(p.get('port_final_nav'), 1.0):.4f} ({_f(p.get('port_total_return')) * 100:+.2f}%) | "
 				f"超额 {_f(p.get('port_excess_ret')) * 100:+.2f}% | 回撤 {_f(p.get('port_max_dd')) * 100:.1f}% | "
 				f"买 {_f(p.get('port_buys')):.0f} / 卖 {_f(p.get('port_sells')):.0f} | "
 				f"参与 {stats.get('traded', 0)} 只 / 全市场 {stats['n']} 只 | 持仓 {stats['held']}"
 			)
 		else:
+			self._detail_date_var.set(f"日期: {self._last_date}{self._cal_date}")
 			self._detail_status_var.set(
-				f"日期: {self._last_date} | seq_len: {self._seq_len} | 预测: {stats['n']}只 | "
+				f"seq_len: {self._seq_len} | 预测: {stats['n']}只 | "
 				f"持仓 {stats['held']} | 最新日买 {stats['buys']} / 卖 {stats['sells']} | "
 				f"均收益 {stats['mean_ret'] * 100:+.2f}% | 正收益 {stats['pos_ratio'] * 100:.0f}%"
 			)

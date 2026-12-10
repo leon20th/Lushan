@@ -120,7 +120,7 @@ class LiveTableMenuMixin:
 			lbl.pack(side=LEFT, padx=12, pady=8)
 			wl_buttons.append((row, lbl, wl["id"]))
 			for widget in (row, lbl):
-				widget.bind("<Button-1>", lambda e, wid=wl["id"]: _select_wl(wid))
+				widget.bind("<Button-1>", lambda e=None, wid=wl["id"]: _select_wl(wid))
 
 		# --- New category entry ---
 		new_frame = ctk.CTkFrame(card, fg_color=CTkColors.CARD_BG)

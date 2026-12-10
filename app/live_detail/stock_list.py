@@ -66,7 +66,7 @@ class StockListMixin:
 			probs = rec.get("last_action_probs", {})
 			self._stock_list_rows.append({
 				"code": code,
-				"name": rec.get("name", "") or self.data.stock_code_to_name(code) or "",
+				"name": self.data.stock_code_to_name(code) or rec.get("name", "") or "",
 				"terminal_return": terminal_ret,
 				"nav": float(rec.get("nav", 1.0)),
 				"trade_count": int(rec.get("trade_count", 0)),
@@ -172,7 +172,7 @@ class StockListMixin:
 			self._stock_canvas.configure(scrollregion=(0, 0, 0, 0))
 			return
 
-		row_h = 58
+		row_h = 44
 		total_h = len(rows) * row_h
 		self._stock_canvas.configure(scrollregion=(0, 0, 280, total_h))
 		if center_selected:
@@ -217,34 +217,13 @@ class StockListMixin:
 			self._stock_canvas.create_text(
 				270, y + 18, anchor="e", text=ret_text,
 				fill=ret_fg, font=(FONT_FAMILY, 11, "bold"))
-			# π probabilities line.
-			pb = row.get("prob_buy", 0.0)
-			ps = row.get("prob_sell", 0.0)
-			ph = row.get("prob_hold", 0.0)
-			po = row.get("prob_observe", 0.0)
-			action = row.get("last_action", "observe")
-			action_label = {"buy": "买", "sell": "卖", "hold": "持", "observe": "观"}.get(action, "观")
-			if idx == self._selected_idx:
-				prob_fg = c(CTkColors.MUTED)
-				action_fg = c(CTkColors.BTN_PRIMARY_TEXT)
-			else:
-				prob_fg = c(CTkColors.MUTED)
-				action_fg = c(CTkColors.ACCENT_TEXT)
-			self._stock_canvas.create_text(
-				10, y + 44, anchor="w",
-				text=f"π买:{pb:.2f} π卖:{ps:.2f} π持:{ph:.2f} π观:{po:.2f}",
-				fill=prob_fg, font=(FONT_FAMILY, 8))
-			self._stock_canvas.create_text(
-				270, y + 44, anchor="e",
-				text=action_label, fill=action_fg,
-				font=(FONT_FAMILY, 9, "bold"))
 			self._stock_canvas.create_line(0, y + row_h, 280, y + row_h, fill=c(CTkColors.BORDER_SOFT))
 
 	def _on_stock_click(self, event):
 		rows = self._get_filtered_rows()
 		if not rows:
 			return
-		row_h = 58
+		row_h = 44
 		try:
 			sr = self._stock_canvas.cget("scrollregion")
 			sr_h = float(sr.split()[3]) if sr else 0
@@ -264,7 +243,7 @@ class StockListMixin:
 
 	def _on_stock_hover(self, event):
 		"""行悬停高亮：只在进入新行时重绘。"""
-		idx = int(self._stock_canvas.canvasy(event.y) // 58)
+		idx = int(self._stock_canvas.canvasy(event.y) // 44)
 		if not (0 <= idx < len(self._get_filtered_rows())):
 			idx = -1
 		if idx == self._hover_idx:

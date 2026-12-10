@@ -26,7 +26,8 @@ class LiveTableMixin(StockTableMixin):
 			self.store, self._record_key(), self.data,
 			code_filter={self._stock_filter_code} if self._stock_filter_code else None,
 			sort_column=self._sort_column if self._sort_column in self._col_ids else None,
-			sort_reverse=self._sort_reverse)
+			sort_reverse=self._sort_reverse,
+			c1430=bool(self.store.model_meta(self._record_key()).get("c1430")))
 		self.status_var.set(
 			f"模型: {self._current_model_key} | 数据日期: {latest_date} | 股票数: {len(stocks)}")
 

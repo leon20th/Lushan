@@ -323,6 +323,17 @@ class LivePredictMixin:
 	def _on_update_done(self, model_key, date, stock_records, seq_len, extra_meta=None, store_key=None):
 		key = store_key or self._record_key(model_key)
 		date_disp = f"{date}(1430)" if (extra_meta or {}).get("c1430") else date
+		# 落库护栏（2026-12-07）：整桶替换前先验覆盖量——回放批塌缩（如当日特征行
+		# 有缺导致质量门全灭）时中止保存，不许 1 条记录静默覆盖几千条历史。
+		old_n = self.store.stock_count(key)
+		if old_n >= 100 and len(stock_records) < max(50, old_n // 2):
+			msg = (f"记录数异常塌缩（新 {len(stock_records)} 条 vs 原 {old_n} 条），"
+				   f"疑似数据不完整，已中止保存，原记录未动。")
+			self._term_write(f"[FAIL] {msg}", "fail")
+			self._term_title_var.set("终端输出 — 保存中止")
+			self.status_var.set(msg)
+			show_alert(self.app.root, "保存中止", msg, level="error")
+			return
 		self._term_write(f"[OK] 模型 {model_key} 实盘数据已更新。日期: {date_disp}，股票数: {len(stock_records)}", "ok")
 		self._term_title_var.set("终端输出 — 更新完成")
 		self.store.update_model(key, date, stock_records, seq_len=seq_len,

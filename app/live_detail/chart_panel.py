@@ -3,16 +3,18 @@
 """实盘详情-K线面板 mixin: on-demand loading / viewport / clicks."""
 
 import threading
-from tkinter import BOTH, LEFT, RIGHT, X, StringVar
+from tkinter import BOTH, LEFT, RIGHT, X, Y, StringVar
 import customtkinter as ctk
 from typing import Dict, Optional
 
 import pandas as pd
 from matplotlib.figure import Figure
+from matplotlib.patches import FancyBboxPatch, Rectangle
+from matplotlib.transforms import IdentityTransform
 
 from Lushan.ui.chart import ChartRenderer
-from Lushan.ui.theme import CHART_THEMES, CTkColors, FONT_FAMILY, ThemedFigureCanvas
-from Lushan.ui.dialogs import show_limit_reason
+from Lushan.ui.theme import CHART_THEMES, CTkColors, FONT_FAMILY, ThemedCanvas, ThemedFigureCanvas
+from Lushan.app.live_detail.limit_panel import LimitReasonPanel, load_limit_events
 from Lushan.ui.helpers import bind_wheel, wheel_units
 from AshareData.utils.log_util import get_logger
 
@@ -23,10 +25,32 @@ class ChartPanelMixin:
 	"""右侧K线图表：按需加载、视口平移缩放、点击事件。"""
 
 	_single_stock_cache: Dict[str, pd.DataFrame] = {}
+	# 悬浮卡片像素尺寸/布局常量（mpl 显示坐标 y 向上，定位 O(1)）
+	_CARD_W, _CARD_H = 236, 128
+	_BAR_H, _ROW_STEP = 12, 20
 
 	def _build_chart_panel(self):
-		right = ctk.CTkFrame(self._paned, fg_color=CTkColors.CHART_WRAP_BG)
-		self._paned.add(right, minsize=600)
+		# 右栏整体竖滚（手工 tk.Canvas，避开 CTkScrollableFrame 对子件二次缩放
+		# 压扁 matplotlib 画布）：K 线保持原尺寸比例不变，涨跌停原因面板在下方
+		# 自由展示。
+		outer = ctk.CTkFrame(self._paned, fg_color=CTkColors.CHART_WRAP_BG)
+		self._paned.add(outer, minsize=600)
+		vcanvas = ThemedCanvas(outer, theme_key="CHART_WRAP_BG", highlightthickness=0)
+		scroll = ctk.CTkScrollbar(outer, orientation="vertical", command=vcanvas.yview)
+		vcanvas.configure(yscrollcommand=scroll.set)
+		scroll.pack(side=RIGHT, fill=Y)
+		vcanvas.pack(side=LEFT, fill=BOTH, expand=True)
+		right = ctk.CTkFrame(outer, fg_color=CTkColors.CHART_WRAP_BG)
+		win = vcanvas.create_window((0, 0), window=right, anchor="nw")
+		right.bind("<Configure>", lambda e: vcanvas.configure(scrollregion=vcanvas.bbox("all")))
+		vcanvas.bind("<Configure>", self._on_right_view_resize)
+		self._right_canvas = vcanvas
+		self._right_win = win
+		self._right_outer = outer
+		# 顶层滚轮绑定：控件级处理器（K 线 Shift 平移 / 长文区滚文本）先截断，
+		# 其余位置滚轮 = 右栏整页下滑。
+		for _seq in ("<MouseWheel>", "<Button-4>", "<Button-5>", "<Shift-MouseWheel>"):
+			self.app.root.bind(_seq, self._on_page_wheel, add="+")
 
 		# Info bar.
 		info_bar = ctk.CTkFrame(right, fg_color=CTkColors.CHART_WRAP_BG, height=36)
@@ -60,7 +84,12 @@ class ChartPanelMixin:
 		chart_card = ctk.CTkFrame(
 			right, fg_color=CTkColors.CHART_WRAP_BG,
 			border_width=1, border_color=CTkColors.BORDER_SOFT)
-		chart_card.pack(fill=BOTH, expand=True, pady=(0, 6))
+		# Chart area：高度动态吃满可视区（_on_right_view_resize），观感与原布局
+		# 一致；涨跌停原因面板在其下方（滚动可见）。
+		self._chart_card = chart_card
+		chart_card.pack(fill=X, pady=(0, 6))
+		chart_card.pack_propagate(False)
+		chart_card.configure(height=600)
 
 		chart_theme = CHART_THEMES.get(self.chart_theme_key, CHART_THEMES["dark"])
 		self.figure = Figure(figsize=(12, 5.9), dpi=100, facecolor=chart_theme["figure_bg"])
@@ -79,6 +108,9 @@ class ChartPanelMixin:
 		self.canvas.widget.pack(fill=BOTH, expand=True)
 		self.chart_renderer = ChartRenderer(self.figure, self.ax_price, self.ax_volume, self.ax_macd, self.canvas)
 		self.chart_renderer.on_hover = self._on_kline_hover
+		self.chart_renderer.on_hover_bar = self._on_hover_bar
+		self._hover_hist = {}
+		self._hover_card_arts = []
 		self._chart_stats_text = ""
 		self.canvas.mpl_connect("button_press_event", self._on_chart_click)
 
@@ -99,15 +131,24 @@ class ChartPanelMixin:
 		self._stats_frame = ctk.CTkFrame(chart_card, fg_color=CTkColors.CHART_WRAP_BG, height=28)
 		self._stats_frame.pack(fill=X, pady=(2, 4))
 
+		# 涨跌停原因面板（K 线下方自由展示；无事件自动隐藏）。
+		self._limit_panel = LimitReasonPanel(right)
+
 	def _select_stock(self, code: str):
 		self._selected_code = code
+		self._hide_hover_card()
 		stocks = self.store.stock_records(self.model_key)
 		rec = stocks.get(code, {})
 		name = rec.get("name", "") or self.data.stock_code_to_name(code) or ""
 		self._chart_stock_var.set(f"{name}  {code}")
+		self._fetch_limit_events(code)
 
 		# Try per-stock cache first.
-		ohlc_df = self._single_stock_cache.get(code)
+		# key 含 _last_date：数据日期更新后旧缓存自动失效（2026-12-09 修复：原来只按
+		# code 缓存，bucket 更新到新日期后仍命中旧 K 线，需手动刷新才重载）。
+		cache_key = (f"{code}#1430#{self._last_date}" if getattr(self, "_c1430", False)
+					 else f"{code}#{self._last_date}")
+		ohlc_df = self._single_stock_cache.get(cache_key)
 		if ohlc_df is not None:
 			self._on_stock_kline_loaded(code, ohlc_df, rec)
 			return
@@ -129,7 +170,8 @@ class ChartPanelMixin:
 			try:
 				from Lushan.pipelines.data import load_stock_kline
 				df = load_stock_kline(
-					code, seq_len=self._seq_len, last_date=self._last_date)
+					code, seq_len=self._seq_len, last_date=self._last_date,
+					c1430=getattr(self, "_c1430", False))
 				_post(lambda: self._on_stock_kline_loaded(code, df, rec))
 			except Exception as exc:
 				logger.warning("load kline failed for %s: %s", code, exc)
@@ -143,7 +185,9 @@ class ChartPanelMixin:
 			return
 		# Cache the result.
 		if ohlc_df is not None:
-			self._single_stock_cache[code] = ohlc_df
+			_ck = (f"{code}#1430#{self._last_date}" if getattr(self, "_c1430", False)
+				   else f"{code}#{self._last_date}")
+			self._single_stock_cache[_ck] = ohlc_df
 
 		if ohlc_df is None or ohlc_df.empty:
 			self._chart_stats_text = "无K线数据（该股票可能不在预测集中）"
@@ -154,6 +198,7 @@ class ChartPanelMixin:
 
 		# Build markers from store history (already in "YYYY-MM-DD" format).
 		history = rec.get("history", [])
+		self._hover_hist = {str(h.get("date", ""))[:10]: h for h in history}
 		markers = []
 		for h in history:
 			action = str(h.get("action", "")).lower()
@@ -220,6 +265,7 @@ class ChartPanelMixin:
 		"""Draw the current viewport slice of the K-line chart."""
 		if self._full_df is None or self._full_df.empty:
 			return
+		self._hide_hover_card()
 		total = len(self._full_df)
 		self._view_start = max(0, min(self._view_start, total - self._view_window))
 		end = min(self._view_start + self._view_window, total)
@@ -251,6 +297,7 @@ class ChartPanelMixin:
 		"""Redraw the current viewport in-place for smoother drag/scroll/pan."""
 		if self._full_df is None or self._full_df.empty:
 			return
+		self._hide_hover_card()
 		total = len(self._full_df)
 		self._view_start = max(0, min(self._view_start, total - self._view_window))
 		end = min(self._view_start + self._view_window, total)
@@ -309,12 +356,35 @@ class ChartPanelMixin:
 	def _on_chart_release(self, event):
 		self._drag_start_x = None
 
-	def _on_chart_scroll(self, event, horizontal: bool = False):
-		if self._full_df is None:
+	def _on_right_view_resize(self, event):
+		"""右栏可视区变化：内层宽度跟随；K 线吃满可视高（恢复原布局观感）。"""
+		self._right_canvas.itemconfigure(self._right_win, width=event.width)
+		if getattr(self, "_chart_card", None) is not None:
+			self._chart_card.configure(height=max(420, event.height - 50))
+
+	def _on_page_wheel(self, event, horizontal: bool = False):
+		"""顶层滚轮：事件落在右栏内才整页下滑（其它区域各有自己的滚轮）。"""
+		canvas = getattr(self, "_right_canvas", None)
+		if canvas is None or not canvas.winfo_exists():
 			return
+		w = getattr(event, "widget", None)
+		outer = getattr(self, "_right_outer", None)
+		while w is not None:
+			if w is outer:
+				canvas.yview_scroll(wheel_units(event), "units")
+				return
+			w = getattr(w, "master", None)
+
+	def _on_chart_scroll(self, event, horizontal: bool = False):
+		"""Shift+滚轮 = 平移 K 线（截断）；普通滚轮放行 → 右栏整页下滑。"""
+		if not horizontal and not (getattr(event, "state", 0) & 0x0001):
+			return
+		if self._full_df is None:
+			return "break"
 		bars = wheel_units(event, win_step=5)
 		if bars:
 			self._pan_chart(bars)
+		return "break"
 
 	def _on_subchart_changed(self, value=None):
 		# command= 会把选中的文本传进来；不依赖 CTk 的 variable 同步。
@@ -332,14 +402,140 @@ class ChartPanelMixin:
 			return
 		hit = self.chart_renderer.find_limit_hit(event.xdata, event.ydata, event.inaxes)
 		if hit:
-			self.app.root.after_idle(self._show_limit_reason, dict(hit))
+			self.app.root.after_idle(self._focus_limit_event, dict(hit))
 
-	def _show_limit_reason(self, hit: dict):
-		"""Show limit-up/down reason dialog for a clicked candle."""
-		code = self._selected_code or ""
-		name = self.data.stock_code_to_name(code) or ""
-		show_limit_reason(self.app.root, self.app.limit_reason_store, code, name, hit)
+	def _focus_limit_event(self, hit: dict):
+		"""点 K 线涨跌停标记 → 原因面板跳到该日事件（弹窗退役）。"""
+		self._limit_panel.show_date(str(hit.get("date_key", "")))
+
+	def _fetch_limit_events(self, code: str):
+		"""后台加载该股涨跌停事件 → 原因面板（与 K 线加载并行）。"""
+		def _post(fn):
+			try:
+				self.app.root.after(0, fn)
+			except Exception:
+				pass
+
+		def _worker():
+			try:
+				evs = load_limit_events(code)
+			except Exception as exc:
+				logger.warning("load limit events failed for %s: %s", code, exc)
+				evs = []
+			_post(lambda: self._on_limit_events_loaded(code, evs))
+
+		threading.Thread(target=_worker, daemon=True).start()
+
+	def _on_limit_events_loaded(self, code: str, events: list):
+		if code != self._selected_code:
+			return
+		try:
+			if not self.canvas.get_tk_widget().winfo_exists():
+				return
+		except Exception:
+			return
+		self._limit_panel.set_events(events)
 
 	def _on_kline_hover(self, text):
 		"""悬停K线 → K线框上面信息栏展示该K线信息；移出恢复交易统计。"""
 		self._chart_stats_var.set(text if text else self._chart_stats_text)
+
+	# ---------- K线悬浮窗（mpl 图层半透明玻璃卡：操作徽标 + 逐日概率条） ----------
+	def _on_hover_bar(self, date_label, event):
+		"""悬停蜡烛 → 半透明玻璃卡展示当日操作+概率（mpl 图层，无 Tk 控件）；移出隐藏。"""
+		if not date_label or event is None or getattr(self, "figure", None) is None:
+			self._hide_hover_card()
+			return
+		h = (getattr(self, "_hover_hist", None) or {}).get(str(date_label)[:10]) or {}
+		self._show_hover_card(float(event.x), float(event.y), str(h.get("action", "") or ""),
+						  h.get("probs") or {}, str(date_label)[:10])
+
+	def _show_hover_card(self, cx, cy, action, probs, date_label):
+		"""在图表显示层叠画玻璃卡：阴影 + 半透明圆角底 + 日期徽标 + 4 条粗概率条。"""
+		self._hide_hover_card()
+		fig = self.figure
+		fw, fh = fig.bbox.width, fig.bbox.height
+		W, H = self._CARD_W, self._CARD_H
+		pad = 18.0
+		x0 = cx + pad
+		yb = cy - pad - H           # mpl 显示坐标 y 向上：卡片落光标右下
+		if x0 + W > fw - 4:
+			x0 = cx - pad - W        # 右侧放不下 → 翻左边
+		if yb < 4:
+			yb = cy + pad            # 下侧放不下 → 翻上方
+		x0 = max(2.0, min(x0, fw - W - 2))
+		yb = max(2.0, min(yb, fh - H - 2))
+		yt = yb + H
+		bg, border, txt, title = self._glass_colors()
+		arts = []
+
+		def _p(patch):
+			# 图形 patch 必须挂到 figure 且显式 IdentityTransform（显示像素坐标）；
+			# transform=None 会退化成 figure 比例坐标，patch 位置全错。
+			patch.set_transform(IdentityTransform())
+			fig.add_artist(patch)
+			arts.append(patch)
+			return patch
+
+		add = arts.append
+		# 阴影 + 半透明玻璃底（真 alpha：蜡烛透出，卡片有浮感）
+		_p(FancyBboxPatch((x0 + 2, yb - 3), W, H, boxstyle="round,pad=0,rounding_size=14",
+					  facecolor="#000000", alpha=0.24, edgecolor="none", zorder=20))
+		_p(FancyBboxPatch((x0, yb), W, H, boxstyle="round,pad=0,rounding_size=14",
+					  facecolor=bg, alpha=0.76, edgecolor=border, linewidth=1.0, zorder=21))
+		# 日期 + 操作徽标（胶囊）
+		add(fig.text(x0 + 14, yt - 20, date_label, color=title, fontsize=11,
+					 fontweight="bold", ha="left", va="center",
+					 transform=IdentityTransform(), zorder=23))
+		act_cn = {"buy": "买入", "sell": "卖出", "hold": "持有", "observe": "观察"}.get(action, "")
+		badge = act_cn or "—"
+		bw = 14 + 13 * len(badge)
+		bcx, bcy = x0 + W - 12 - bw / 2, yt - 20
+		badge_fill = self._action_color(action) if act_cn else border
+		_p(FancyBboxPatch((bcx - bw / 2, bcy - 11), bw, 22,
+					  boxstyle="round,pad=0,rounding_size=11",
+					  facecolor=badge_fill, alpha=0.92, edgecolor="none", zorder=22))
+		add(fig.text(bcx, bcy, badge, color="#ffffff", fontsize=10, fontweight="bold",
+					 ha="center", va="center", transform=IdentityTransform(), zorder=23))
+		# 分隔线
+		_p(Rectangle((x0 + 12, yt - 38), W - 24, 1.0, facecolor=border, alpha=0.55,
+					 edgecolor="none", zorder=22))
+		# 4 条粗概率条（12px 胶囊，行距 20px）
+		for i, key in enumerate(("buy", "sell", "hold", "observe")):
+			label = {"buy": "买入", "sell": "卖出", "hold": "持有", "observe": "观察"}[key]
+			v = max(0.0, min(1.0, float(probs.get(key, 0.0) or 0.0)))
+			yc = yt - 56 - i * self._ROW_STEP
+			add(fig.text(x0 + 14, yc, label, color=txt, fontsize=10, alpha=0.92,
+						 ha="left", va="center", transform=IdentityTransform(), zorder=23))
+			bx1, bwid, bh = x0 + 56, 112.0, float(self._BAR_H)
+			_p(FancyBboxPatch((bx1, yc - bh / 2), bwid, bh,
+						  boxstyle=f"round,pad=0,rounding_size={bh / 2:g}",
+						  facecolor=border, alpha=0.45, edgecolor="none", zorder=22))
+			if v > 0.004:
+				_p(FancyBboxPatch((bx1, yc - bh / 2), max(3.0, bwid * v), bh,
+							  boxstyle=f"round,pad=0,rounding_size={bh / 2:g}",
+							  facecolor=self._action_color(key), alpha=0.95,
+							  edgecolor="none", zorder=23))
+			add(fig.text(x0 + W - 14, yc, f"{v * 100:.0f}%", color=title, fontsize=10,
+						 fontweight="bold", ha="right", va="center",
+						 transform=IdentityTransform(), zorder=23))
+		self._hover_card_arts = arts
+
+	def _hide_hover_card(self):
+		for a in (getattr(self, "_hover_card_arts", None) or []):
+			try:
+				a.remove()
+			except Exception:
+				pass   # 图表重绘(ax.clear)后残留引用：移除失败无害
+		self._hover_card_arts = []
+
+	def _action_color(self, key):
+		th = CHART_THEMES.get(self.chart_theme_key, CHART_THEMES["dark"])
+		return {"buy": th["up"], "sell": th["down"], "hold": th["ma10"]}.get(
+			key, th.get("tick", "#8899b0"))
+
+	def _glass_colors(self):
+		th = CHART_THEMES.get(self.chart_theme_key, CHART_THEMES["dark"])
+		if self.chart_theme_key == "dark":
+			return "#182233", "#2c3c58", th.get("text", "#c0ccdf"), th.get("title_text", "#f0f4fa")
+		return "#ffffff", "#d8dee9", th.get("text", "#1f2937"), th.get("title_text", "#111827")

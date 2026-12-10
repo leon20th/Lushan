@@ -8,6 +8,8 @@ All heavy imports are deferred so the splash screen appears instantly.
 from __future__ import annotations
 
 import argparse
+import logging
+import os
 import threading
 from tkinter import StringVar
 import customtkinter as ctk
@@ -364,8 +366,17 @@ def main():
 	apply_ctk_theme()
 	configure_matplotlib_fonts()
 	root = ctk.CTk()
+	# Tk 背景错误静默：销毁阶段残留的 after 计时器（CTk 的 update/dpi 轮询/按钮
+	# 动画、本应用轮询 lambda）触发 'invalid command name'，且默认 bgerror 处理器
+	# 在应用销毁后自身失效反复刷屏 → 背景错误统一吞掉（均为退出竞态噪音）。
+	root.createcommand('bgerror', lambda *args: None)
 	KlineBootCampApp(root)
 	root.mainloop()
+	# 跳过解释器 finalization 硬退出：torch/cuda/pyarrow 的原生线程在 Py_FinalizeEx
+	# 阶段竞态触发 PyGILState_Release 崩溃（SIGABRT/core dump）。状态均增量落盘、
+	# 无 atexit 收尾，先冲日志缓冲再退出。
+	logging.shutdown()
+	os._exit(0)
 
 
 if __name__ == "__main__":

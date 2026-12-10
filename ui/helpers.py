@@ -158,28 +158,13 @@ def bind_resize_redraw(widget, redraw) -> None:
 
 
 def make_hpaned(parent, *, sashwidth: int = 4):
-    """统一风格横向可拖分栏：细 sash + 靠近 sash 显示双箭头光标。
+    """统一风格横向可拖分栏：细 sash（光标保持默认箭头，不做双箭头切换）。
 
     左右两格用 `paned.add(child, width=..., minsize=..., sticky="nsew")` 交给调用方。
     """
-    paned = tk.PanedWindow(
+    return tk.PanedWindow(
         parent, orient=tk.HORIZONTAL, bg=c(CTkColors.BORDER_SOFT),
         sashwidth=sashwidth, sashrelief=tk.FLAT, opaqueresize=True)
-
-    def _sash_cursor(event):
-        cursor = ""
-        for i in range(max(0, len(paned.panes()) - 1)):
-            try:
-                x, _y = paned.sash_coord(i)
-            except Exception:
-                continue
-            if abs(event.x - x) <= 6:
-                cursor = "sb_h_double_arrow"
-                break
-        paned.configure(cursor=cursor)
-
-    paned.bind("<Motion>", _sash_cursor, add="+")
-    return paned
 
 
 # ======================================================================

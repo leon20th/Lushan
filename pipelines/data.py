@@ -115,9 +115,76 @@ def build_round_loader(code: str, config: KlineDataConfig, begin_date: Optional[
 		sample_seed=sample_seed, order_seed=sample_seed, strict_m15=True)
 
 
-def load_stock_kline(code: str, seq_len: int, last_date: str):
-	"""详情页单股 K 线（最近 seq_len 根；None 表示无数据）。"""
-	return _load_single_stock_kline(code, seq_len=seq_len, last_date=last_date)
+def load_stock_kline(code: str, seq_len: int, last_date: str, c1430: bool = False):
+    """详情页单股 K 线（最近 seq_len 根；None 表示无数据）。
+
+    c1430=True 改读 kline_1430 页（14:30 口径，涨跌停标记=14:30 判板），
+    与 c1430 实盘的决策特征同源同口径。"""
+    if c1430:
+        return load_stock_kline_1430(code, seq_len=seq_len, last_date=last_date)
+    return _load_single_stock_kline(code, seq_len=seq_len, last_date=last_date)
+
+
+def load_stock_kline_1430(code: str, seq_len: int = 60, last_date: str = None):
+    """单股 kline_1430 页 → 与 load_single_stock_kline 同 12 列展示表（14:30 口径）。"""
+    import glob
+    import json
+    import numpy as np
+    import pandas as pd
+    from AshareData.paths import BUILT_DATA_DIR
+    from AshareData.utils.exchanges_utils.a_open import get_trade_date_list
+    from AshareData.utils.exchanges_utils.stock_utils import get_code_idx
+    root = f"{BUILT_DATA_DIR}/loader_npy_c1430/kline_1430"
+    key = str(code).strip()
+    parts = sorted(glob.glob(f"{root}/{key}/part_*.npy"))
+    if not parts:
+        return None
+    with open(f"{root}/columns.json", encoding="utf-8") as fh:
+        cols = json.load(fh)["cols"]
+    arr = np.concatenate([np.load(p, mmap_mode="r") for p in parts])
+    ix = {c: cols.index(c) for c in
+          ("trade_date_idx", "open", "high", "low", "close", "preclose",
+           "volume", "turn", "pctChg", "isST")}
+    cal = np.asarray([int(d) for d in get_trade_date_list()], dtype=np.int64)
+    tdis = arr[:, ix["trade_date_idx"]].astype(np.int64)
+    sel = str(last_date).strip().replace("-", "")[:8] if last_date else ""
+    if len(sel) == 8 and sel.isdigit():
+        keep = tdis < int(np.searchsorted(cal, int(sel), side="right"))
+    else:
+        keep = np.ones(len(tdis), dtype=bool)
+    rows = np.nonzero(keep)[0]
+    rows = rows[max(0, len(rows) - max(1, int(seq_len))):]
+    tdis = tdis[rows]
+    # 涨跌停标记 = 14:30 判板（updown_c1430 伪涨停键表），与实盘特征同口径。
+    is_up = np.zeros(len(rows))
+    is_dn = np.zeros(len(rows))
+    try:
+        ci = int(get_code_idx(code))
+    except Exception:
+        ci = -1
+    ud = f"{BUILT_DATA_DIR}/loader_npy_c1430/updown_c1430"
+    if ci >= 0 and os.path.exists(f"{ud}/keys.npy"):
+        uk = np.load(f"{ud}/keys.npy")
+        if len(uk):
+            uv = np.load(f"{ud}/vals.npy")[:, 0]
+            ks = tdis.astype(np.int64) * 100000 + ci
+            pos = np.clip(np.searchsorted(uk, ks), 0, len(uk) - 1)
+            st = np.where(uk[pos] == ks, uv[pos], 0)
+            is_up = (st == 1).astype(float)
+            is_dn = (st == -1).astype(float)
+    return pd.DataFrame({
+        "date": pd.to_datetime(cal[tdis].astype(str), format="%Y%m%d", errors="coerce"),
+        "open": arr[rows, ix["open"]].astype(np.float64),
+        "high": arr[rows, ix["high"]].astype(np.float64),
+        "low": arr[rows, ix["low"]].astype(np.float64),
+        "close": arr[rows, ix["close"]].astype(np.float64),
+        "volume": arr[rows, ix["volume"]].astype(np.float64),
+        "turnoverRate": arr[rows, ix["turn"]].astype(np.float64),
+        "preclose": arr[rows, ix["preclose"]].astype(np.float64),
+        "pctChg": arr[rows, ix["pctChg"]].astype(np.float64),
+        "is_uplimit": is_up, "is_downlimit": is_dn,
+        "isST": arr[rows, ix["isST"]].astype(np.float64),
+    }).reset_index(drop=True)
 
 
 def compute_seq_len(stocks_meta: dict, last_date: str, trade_dates: list) -> int:
