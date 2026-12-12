@@ -191,6 +191,10 @@ def compute_seq_len(stocks_meta: dict, last_date: str, trade_dates: list) -> int
 	"""详情图窗口长度: 覆盖最早买卖操作到 last_date 的交易日数（state 60 + gap - 1）。"""
 	earliest_op = None
 	for rec in stocks_meta.values():
+		fi = rec.get("hist_first_date_int")
+		if fi:
+			earliest_op = int(fi) if earliest_op is None else min(earliest_op, int(fi))
+			continue
 		for h in rec.get("history", []):
 			d = h.get("date_int", 0)
 			if d > 0 and (earliest_op is None or d < earliest_op):

@@ -23,7 +23,7 @@ from Lushan.ui.helpers import bind_wheel, make_hpaned, wheel_units
 from Lushan.app.live.common import build_live_rows
 from Lushan.app.theme_pool.data import ThemePoolData, MCOLS, NON_POOL
 from AshareData.utils.exchanges_utils.stock_utils import stock_code_to_name
-from Lushan.app.theme_pool.chart import PoolCycleChart
+from Lushan.app.theme_pool.chart import PoolCycleChart, LeaderChart
 from Lushan.app.theme_pool.news import pool_news
 from Lushan.ui.stock_table import StockTable
 
@@ -41,6 +41,15 @@ def wave_phase(age, ratio, decay, prev_ratio):
 	return "回落"
 
 ROW_H = 42
+
+# 龙头面板三色 / 波状态 HUD 字段（标签+值对齐分组，2026-12-11 文字 UI 整理）
+LEADER_COLORS = ["#22d3ee", "#a855f7", "#ef4444"]
+INFO_CAPS = {"date": "日期", "wave": "波", "phase": "阶段", "age": "波龄",
+			 "rel": "峰值", "decay": "衰竭", "life": "生命周期", "strength": "波强度",
+			 "nnow": "当日家数", "peak": "峰值家数", "pool": "池", "retain": "留存",
+			 "newshare": "新血", "comp": "成分"}
+INFO_ROW1 = ("date", "wave", "phase", "age", "rel", "decay", "life")
+INFO_ROW2 = ("strength", "nnow", "peak", "pool", "retain", "newshare", "comp")
 
 
 def _round_rect(cv, x0, y0, x1, y1, r=10, **kw):
@@ -89,7 +98,7 @@ class ThemePoolTab:
 		tab_bar = ctk.CTkFrame(right, fg_color=CTkColors.SHELL_BG)
 		tab_bar.pack(fill=X, padx=6, pady=(6, 0))
 		self._tab_btns = {}
-		for key, label in (("list", "股票列表"), ("wave", "曲线波形"), ("news", "快讯")):
+		for key, label in (("list", "股票列表"), ("wave", "曲线波形"), ("leader", "龙头"), ("news", "快讯")):
 			btn = ctk.CTkButton(
 				tab_bar, text=label, width=112, height=32, corner_radius=16,
 				border_width=0, font=(FONT_FAMILY, 13, "bold"),
@@ -100,19 +109,30 @@ class ThemePoolTab:
 		# 三个面板（同一容器内切换）
 		self._panel_list = ctk.CTkFrame(right, fg_color=CTkColors.CARD_BG)
 		self._panel_wave = ctk.CTkFrame(right, fg_color=CTkColors.CHART_WRAP_BG)
+		self._panel_leader = ctk.CTkFrame(right, fg_color=CTkColors.CARD_BG)
 		self._panel_news = ctk.CTkFrame(right, fg_color=CTkColors.CARD_BG)
 
-		# 波形面板：波状态信息框 + 周期图（占满）
+		# 波形面板：波状态 HUD（标签+值对齐分组）+ 周期图（占满）
 		info_frame = ctk.CTkFrame(self._panel_wave, fg_color=CTkColors.CARD_BG, height=58)
 		info_frame.pack(fill=X, padx=6, pady=(6, 4))
 		info_frame.pack_propagate(False)
 		self._info_frame = info_frame
-		self._info_box = ctk.CTkTextbox(
-			info_frame, fg_color=CTkColors.CARD_BG, text_color=CTkColors.TEXT,
-			font=(FONT_FAMILY, 13), wrap="none", height=52)
-		self._info_box.pack(side=LEFT, fill=BOTH, expand=True, padx=(8, 4), pady=5)
-		self._info_box.insert("end", "点左侧题材池查看当前波 · 悬浮曲线看指日波状态")
-		self._info_box.configure(state="disabled")
+		self._hud = {}
+		self._hud_rows = []
+		for row_keys in (INFO_ROW1, INFO_ROW2):
+			row = ctk.CTkFrame(info_frame, fg_color=CTkColors.CARD_BG)
+			for key in row_keys:
+				ctk.CTkLabel(row, text=INFO_CAPS[key], fg_color=CTkColors.CARD_BG,
+							 text_color=CTkColors.MUTED, font=(FONT_FAMILY, 11)).pack(
+					side=LEFT, padx=(10, 3))
+				val = ctk.CTkLabel(row, text="—", fg_color=CTkColors.CARD_BG,
+								   text_color=CTkColors.TEXT, font=(FONT_FAMILY, 13, "bold"))
+				val.pack(side=LEFT, padx=(0, 12))
+				self._hud[key] = val
+			self._hud_rows.append(row)
+		self._info_msg = ctk.CTkLabel(info_frame, text="", fg_color=CTkColors.CARD_BG,
+									 text_color=CTkColors.TEXT, font=(FONT_FAMILY, 13))
+		self._set_info("点左侧题材池查看当前波 · 悬浮曲线看当日波状态")
 		self._last_shown_tdi = None
 		self.chart_wrap = ctk.CTkFrame(self._panel_wave, fg_color=CTkColors.CHART_WRAP_BG)
 		self.chart_wrap.pack(fill=BOTH, expand=True, padx=4, pady=(0, 6))
@@ -124,6 +144,54 @@ class ThemePoolTab:
 
 		# 快讯面板（池级整体催化流）
 		self._build_news_panel(self._panel_news)
+
+		# 龙头面板：当日 top3 龙头（vp15）+ 60 日龙头值波形
+		lhead = ctk.CTkFrame(self._panel_leader, fg_color=CTkColors.CARD_BG)
+		lhead.pack(fill=X, padx=12, pady=(10, 2))
+		ctk.CTkLabel(lhead, text="当日龙头 top3", fg_color=CTkColors.CARD_BG,
+							 text_color=CTkColors.TEXT, font=(FONT_FAMILY, 19, "bold")).pack(side=LEFT)
+		self._leader_sub = ctk.CTkLabel(lhead, text="", fg_color=CTkColors.CARD_BG,
+										 text_color=CTkColors.MUTED, font=(FONT_FAMILY, 14))
+		self._leader_sub.pack(side=LEFT, padx=(12, 0))
+		# 列头 + 三条对齐卡片行（序号/名称/代码/龙头值/积分 固定列宽）
+		lcap = ctk.CTkFrame(self._panel_leader, fg_color=CTkColors.CARD_BG)
+		lcap.pack(fill=X, padx=8, pady=(4, 0))
+		ctk.CTkLabel(lcap, text="", width=44, fg_color=CTkColors.CARD_BG).pack(side=LEFT)
+		for txt, w, anc in (("名称", 134, "w"), ("代码", 86, "w"),
+							 ("龙头值", 120, "e"), ("上∫/下∫", 120, "e")):
+			ctk.CTkLabel(lcap, text=txt, width=w, anchor=anc, fg_color=CTkColors.CARD_BG,
+						 text_color=CTkColors.MUTED, font=(FONT_FAMILY, 12)).pack(
+				side=LEFT, padx=(0, 10))
+		self._leader_rows = []
+		for i in range(3):
+			row = ctk.CTkFrame(self._panel_leader, fg_color=CTkColors.CARD_ALT_BG,
+								 corner_radius=10, height=36)
+			row.pack(fill=X, padx=8, pady=2)
+			row.pack_propagate(False)
+			ctk.CTkLabel(row, text=str(i + 1), width=24, height=22, corner_radius=11,
+						 fg_color=LEADER_COLORS[i], text_color=CTkColors.BTN_ACCENT_TEXT,
+						 font=(FONT_FAMILY, 12, "bold")).pack(side=LEFT, padx=(10, 10), pady=7)
+			name = ctk.CTkLabel(row, text="", width=134, anchor="w", fg_color="transparent",
+							 text_color=CTkColors.TEXT, font=(FONT_FAMILY, 14, "bold"))
+			name.pack(side=LEFT, padx=(0, 10))
+			code = ctk.CTkLabel(row, text="", width=86, anchor="w", fg_color="transparent",
+							 text_color=CTkColors.MUTED, font=(FONT_FAMILY, 13))
+			code.pack(side=LEFT, padx=(0, 10))
+			rank = ctk.CTkLabel(row, text="", width=120, anchor="e", fg_color="transparent",
+							  text_color=CTkColors.ACCENT_TEXT, font=(FONT_FAMILY, 14, "bold"))
+			rank.pack(side=LEFT, padx=(0, 10))
+			score = ctk.CTkLabel(row, text="", width=120, anchor="e", fg_color="transparent",
+							   text_color=CTkColors.MUTED, font=(FONT_FAMILY, 13))
+			score.pack(side=LEFT, padx=(0, 12))
+			self._leader_rows.append((name, code, rank, score))
+		self._leader_hint = ctk.CTkLabel(self._panel_leader, text="",
+										  fg_color=CTkColors.CARD_BG, text_color=CTkColors.MUTED,
+										  font=(FONT_FAMILY, 14))
+		self._leader_hint.pack(anchor="w", padx=16, pady=(4, 0))
+		lwrap = ctk.CTkFrame(self._panel_leader, fg_color=CTkColors.CHART_WRAP_BG)
+		lwrap.pack(fill=BOTH, expand=True, padx=4, pady=(0, 6))
+		lwrap.pack_propagate(False)
+		self.leader_chart = LeaderChart(lwrap)
 
 		self._switch_view(getattr(self, "_view", "list"))
 		self._set_live_rows()
@@ -365,7 +433,10 @@ class ThemePoolTab:
 	def _switch_view(self, key):
 		"""右栏三视图切换：股票列表 / 曲线波形 / 快讯（胶囊 tab 高亮）。"""
 		self._view = key
-		panels = {"list": self._panel_list, "wave": self._panel_wave, "news": self._panel_news}
+		panels = {"list": self._panel_list, "wave": self._panel_wave,
+						  "leader": self._panel_leader, "news": self._panel_news}
+		if key == "leader":
+			self._refresh_leader()
 		for k, p in panels.items():
 			if k == key:
 				p.pack(fill=BOTH, expand=True, padx=6, pady=(6, 0))
@@ -377,6 +448,33 @@ class ThemePoolTab:
 				fg_color=(CTkColors.ACCENT if on else CTkColors.TAB_BG),
 				text_color=(CTkColors.BTN_PRIMARY_TEXT if on else CTkColors.TEXT),
 				hover_color=(CTkColors.ACCENT_HOVER if on else CTkColors.TAB_INACTIVE_HOVER))
+	def _refresh_leader(self):
+		"""龙头面板：池内当日 top3 龙头（vp15 龙头值=排名分位）+ 60 日波形。"""
+		named = self._named.get(self._selected_pool, []) if self._selected_pool is not None else []
+		codes = [c for c, _ in named]
+		nm = {c: n for c, n in named}
+		rows, ser, dates, sup, sdn = [], {}, [], {}, {}
+		if codes and self._latest is not None:
+			rows, ser, dates, sup, sdn = self.data.leader_top(codes, int(self._latest), n=3)
+		self._leader_sub.configure(text="vp15 龙头值（排名分位）· 近 60 交易日" if rows else "")
+		self._leader_hint.configure(
+			text="" if rows else "点左侧题材池查看当日龙头（top3 按 vp15 龙头值）")
+		for i, (name, code, rank, score) in enumerate(self._leader_rows):
+			if i < len(rows):
+				c, sc, rk = rows[i]
+				name.configure(text=nm.get(c, c))
+				code.configure(text=c)
+				rank.configure(text=f"龙头值 {rk * 100:5.1f}%")
+				_u = sup.get(c, []); _d = sdn.get(c, [])
+				score.configure(text=f"上{_u[-1]:.0f}/下{_d[-1]:.0f}" if len(_u) and len(_d) else "")
+			else:
+				name.configure(text="")
+				code.configure(text="")
+				rank.configure(text="")
+				score.configure(text="")
+		curves = [(f"{nm.get(c, c)} {rk * 100:.1f}%", ser.get(c), LEADER_COLORS[i % 3])
+						  for i, (c, sc, rk) in enumerate(rows) if len(ser.get(c, []))]
+		self.leader_chart.plot(curves, dates or [])
 
 	def _build_news_panel(self, parent):
 		"""池级快讯面板：近 7 日快讯按题材词聚合（政策/产业/盘面整体催化流）。"""
@@ -441,11 +539,20 @@ class ThemePoolTab:
 						 text_color=CTkColors.TEXT, font=(FONT_FAMILY, 16),
 						 wraplength=820, justify="left", anchor="w").pack(fill=X, padx=12, pady=(2, 10))
 
+	def _set_hud(self, values):
+		"""波状态 HUD：标签+值对齐分组（两行十四字段，隐藏消息行）。"""
+		self._info_msg.pack_forget()
+		for row in self._hud_rows:
+			row.pack(fill=X, padx=2, pady=1)
+		for k, lab in self._hud.items():
+			lab.configure(text=str(values.get(k, "—")))
+
 	def _set_info(self, text):
-		self._info_box.configure(state="normal")
-		self._info_box.delete("1.0", "end")
-		self._info_box.insert("end", text)
-		self._info_box.configure(state="disabled")
+		"""错误/空态消息：隐藏 HUD 行，显示单行文本。"""
+		for row in self._hud_rows:
+			row.pack_forget()
+		self._info_msg.configure(text=text)
+		self._info_msg.pack(fill=X, padx=10, pady=8)
 
 	def _open_stock_detail(self, code):
 		"""双击个股 → 复用实盘详情页（LiveDetailView，与实盘 tab 同组件）。"""
@@ -534,6 +641,8 @@ class ThemePoolTab:
 			pool_codes = {c for c, _ in self._named.get(self._selected_pool, ())}
 			rows = [r for r in rows if str(r.get("code", "")).split(".")[-1] in pool_codes]
 		self._stock_table.set_rows(rows)
+		if self._view == "leader":
+			self._refresh_leader()
 
 	def on_model_changed(self):
 		"""实盘页模型/设置变化 → 直接跟随刷新表数据。"""
@@ -569,15 +678,22 @@ class ThemePoolTab:
 		phase = wave_phase(int(r["w_age"]), float(r["w_ratio"]),
 						   int(r["w_decay"]), prev_ratio)
 		rel = tdi - wd["tp"]
-		head = (f"{self.data.date_of(tdi)} · tdi {tdi} · 波#{int(r['w_idx']) + 1}（当前波）· "
-				f"阶段【{phase}】· 生命周期 {self.data.date_of(wd['t0'])}→{self.data.date_of(wd['t1'])}"
-				f"（{wd['t1'] - wd['t0'] + 1} 天 · 峰值日 {self.data.date_of(wd['tp'])}）· "
-				f"波龄 {int(r['w_age'])} 天 · {'峰值后' if rel >= 0 else '峰值前'} {abs(rel)} 天 · "
-				f"衰竭计数 {int(r['w_decay'])}")
 		n_wave = len(self._named.get(self._selected_pool, ()))
 		n_full = len(self.data.pool_stocks(self._selected_pool))
-		head2 = (f"波强度 {r['w_ratio']:.2f}（当日 {int(round(float(r['w_ratio']) * float(r['w_peak'])))} 家 / "
-				 f"本波峰值 {int(r['w_peak'])} 家）· 池 {int(r['w_pool'])} · "
-				 f"留存 {r['w_retain']:.2f} · 新血 {r['w_newshare']:.2f} · "
-				 f"成分=展示波内池(跌停续池+容忍2) {n_wave} 只（历史挂票隐藏 {max(0, n_full - n_wave)} 只）")
-		self._set_info(head + "\n" + head2)
+		self._set_hud({
+			"date": self.data.date_of(tdi),
+			"wave": f"#{int(r['w_idx']) + 1}（当前）",
+			"phase": phase,
+			"age": f"{int(r['w_age'])} 天",
+			"rel": f"{'后' if rel >= 0 else '前'} {abs(rel)} 天",
+			"decay": str(int(r["w_decay"])),
+			"life": (f"{self.data.date_of(wd['t0'])[5:]}→{self.data.date_of(wd['t1'])[5:]}"
+					 f" · {wd['t1'] - wd['t0'] + 1} 天"),
+			"strength": f"{r['w_ratio']:.2f}",
+			"nnow": f"{int(round(float(r['w_ratio']) * float(r['w_peak'])))} 家",
+			"peak": f"{int(r['w_peak'])} 家",
+			"pool": str(int(r["w_pool"])),
+			"retain": f"{r['w_retain']:.2f}",
+			"newshare": f"{r['w_newshare']:.2f}",
+			"comp": f"{n_wave} 只（隐藏 {max(0, n_full - n_wave)}）",
+		})

@@ -442,7 +442,7 @@ def run_live_prediction(machine, store, data, model_key: str, start_date: str, e
 	# 数据与决策全部走 machine.rollout_range（trainer _eval_days 内核，一次区间回放）；
 	# 该路径的 storage/loader 均由 build_train_and_val_dataloaders 统一出口产出。
 	stock_records: Dict[str, dict] = {}
-	existing_stocks = store.stock_records(model_key) if store.has_model(model_key) else {}
+	existing_stocks = store.full_records(model_key) if store.has_model(model_key) else {}
 
 	# ── Build carry_states from history at (start_date - 1 trading day).
 	# This guarantees PPO starts with the same position as the history
@@ -799,7 +799,7 @@ def run_live_prediction_portfolio(machine, store, data, model_key: str,
 	# ── 承接上轮：读该 model_key 的末账本快照（start ≤ 上轮末日时忽略，避免用未来状态重放）。
 	prev_meta = (store.model_meta(model_key)
 				 if (store is not None and store.has_model(model_key)) else {})
-	prev_records = store.stock_records(model_key) if prev_meta else {}
+	prev_records = store.full_records(model_key) if prev_meta else {}
 	prev_book = prev_meta.get("book_end") or {}
 	initial_book = None
 	if prev_book.get("accounts"):
@@ -912,7 +912,7 @@ def run_live_prediction_flat(machine, store, data, model_key: str, record_key: s
 	progress_queue.put(("log", (f"空仓模式回放: {start_date} ~ {end_date}  交易日={gap_days}  "
 								f"每日空仓起始、不承接前日（{'资金池' if is_portfolio else '单票资金'}口径）", "step")))
 
-	existing = store.stock_records(record_key) if store.has_model(record_key) else {}
+	existing = store.full_records(record_key) if store.has_model(record_key) else {}
 	records: Dict[str, dict] = {}
 	_t0 = time.time()
 

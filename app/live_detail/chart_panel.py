@@ -197,7 +197,7 @@ class ChartPanelMixin:
 			return
 
 		# Build markers from store history (already in "YYYY-MM-DD" format).
-		history = rec.get("history", [])
+		history = self.store.stock_history(self.model_key, code)
 		self._hover_hist = {str(h.get("date", ""))[:10]: h for h in history}
 		markers = []
 		for h in history:
@@ -495,7 +495,8 @@ class ChartPanelMixin:
 		_p(FancyBboxPatch((bcx - bw / 2, bcy - 11), bw, 22,
 					  boxstyle="round,pad=0,rounding_size=11",
 					  facecolor=badge_fill, alpha=0.92, edgecolor="none", zorder=22))
-		add(fig.text(bcx, bcy, badge, color="#ffffff", fontsize=10, fontweight="bold",
+		add(fig.text(bcx, bcy, badge, fontsize=10, fontweight="bold",
+					 color=CHART_THEMES.get(self.chart_theme_key, CHART_THEMES["dark"]).get("price_box_text", "#ffffff"),
 					 ha="center", va="center", transform=IdentityTransform(), zorder=23))
 		# 分隔线
 		_p(Rectangle((x0 + 12, yt - 38), W - 24, 1.0, facecolor=border, alpha=0.55,

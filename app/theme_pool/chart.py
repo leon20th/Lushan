@@ -28,6 +28,124 @@ def _smooth_line(x, y):
 	xx = np.linspace(x.min(), x.max(), max(200, len(x) * 20))
 	return xx, PchipInterpolator(x, y)(xx)
 
+class LeaderChart:
+	"""龙头面板：池内 top3 龙头的 60 日龙头值（vp15 排名分位%）波形。"""
+
+	def __init__(self, parent):
+		configure_matplotlib_fonts()
+		self.fig = Figure(figsize=(8.0, 4.2), dpi=100)
+		self.ax = self.fig.add_subplot(111)
+		self.canvas = ThemedFigureCanvas(self.fig, parent, on_theme_change=self._restyle)
+		self.widget = self.canvas.widget
+		self.widget.pack(fill="both", expand=True)
+		self._curves = []
+		self._dates = []
+		self._hover_i = None
+		self._markers = []
+		self._tip = None
+		self.canvas.mpl_connect("motion_notify_event", self._on_motion)
+		self.canvas.mpl_connect("axes_leave_event", self._on_leave)
+		self._apply_style()
+
+	def _theme(self):
+		return get_chart_theme(current_chart_theme_key())
+
+	def _apply_style(self):
+		th = self._theme()
+		self.fig.patch.set_facecolor(th.get("figure_bg", "#0e1420"))
+		self.ax.set_facecolor(th.get("axes_bg", "#0e1420"))
+		for s in self.ax.spines.values():
+			s.set_color(th.get("spine", "#2a3548"))
+		self.ax.tick_params(colors=th.get("tick", "#8899b0"), labelsize=10)
+		self.ax.grid(True, axis="y", color=th.get("grid_minor", "#1a2235"))
+		self.ax.set_axisbelow(True)
+
+	def _restyle(self):
+		self._apply_style()
+		self.canvas.draw_idle()
+
+	def plot(self, curves, dates, title=""):
+		"""curves: [(label, y分位% ndarray, color)]；dates: 日期串列表。"""
+		th = self._theme()
+		self.ax.clear()
+		self._apply_style()
+		for label, y, color in curves:
+			self.ax.plot(range(len(y)), y, lw=2.4, alpha=0.95, solid_capstyle="round",
+							 color=color, label=label)
+		self.ax.set_ylim(-2, 103)
+		n = len(dates) if dates else 0
+		if n:
+			ticks = np.linspace(0, n - 1, min(6, n)).astype(int)
+			self.ax.set_xticks(ticks)
+			self.ax.set_xticklabels([str(dates[i])[-5:] for i in ticks], fontsize=10)
+		self.ax.axhline(95, color=th.get("ma5", "#eab308"), lw=1, ls="--", alpha=0.5)
+		if curves:
+			self.ax.legend(loc="lower right", fontsize=10, frameon=False,
+							   labelcolor=th.get("text", "#c0ccdf"))
+		self._dates = [str(d) for d in dates]
+		self._curves = [(label, np.asarray(y, dtype=float), color)
+						for label, y, color in curves]
+		self._clear_hover()
+		self.fig.tight_layout()
+		self.canvas.draw_idle()
+
+	# ---- K 线式悬浮读数：标记点 + 日期/数值浮框 ----
+	def _clear_hover(self):
+		self._hover_i = None
+		for m in self._markers:
+			try:
+				m.remove()
+			except Exception:
+				pass
+		self._markers = []
+		if self._tip is not None:
+			try:
+				self._tip.remove()
+			except Exception:
+				pass
+			self._tip = None
+
+	def _on_motion(self, event):
+		if not self._curves or event.inaxes is not self.ax or event.xdata is None:
+			return
+		n = len(self._curves[0][1])
+		if not n:
+			return
+		i = int(np.clip(int(round(event.xdata)), 0, n - 1))
+		if i == self._hover_i:
+			return
+		self._hover_i = i
+		self._draw_hover(i)
+
+	def _draw_hover(self, i):
+		th = self._theme()
+		for m in self._markers:
+			m.remove()
+		self._markers = []
+		lines = [str(self._dates[i]) if i < len(self._dates) else ""]
+		for label, y, color in self._curves:
+			if i >= len(y):
+				continue
+			self._markers.append(self.ax.plot(
+				[i], [y[i]], "o", ms=7, color=color,
+				mec=th.get("axes_bg", "#0e1420"), mew=1.6, zorder=12)[0])
+			lines.append(f"{label.rsplit(' ', 1)[0]} {y[i]:.1f}%")
+		if self._tip is not None:
+			self._tip.remove()
+		n = len(self._curves[0][1])
+		flip = i > n * 0.62
+		self._tip = self.ax.annotate(
+			"\n".join(lines), xy=(i, 100.5),
+			xytext=(-10 if flip else 10, -6), textcoords="offset points",
+			ha="right" if flip else "left", va="top", fontsize=10,
+			color=th.get("text", "#c0ccdf"),
+			bbox=dict(boxstyle="round,pad=0.45", fc=th.get("figure_bg", "#0e1420"),
+					  ec=th.get("spine", "#2a3548"), alpha=0.92))
+		self.canvas.draw_idle()
+
+	def _on_leave(self, _event):
+		self._clear_hover()
+		self.canvas.draw_idle()
 
 class PoolCycleChart:
 	"""并排双面板。on_hover(tdi)：悬浮时点回调；on_hover(None)=移出画布。"""
@@ -100,13 +218,33 @@ class PoolCycleChart:
 		self._apply_style()
 		t = state_df.tdi.to_numpy(np.int64)
 		y = state_df.w_ratio.to_numpy(float)          # 特征原值：当日家数/波内峰值
+		# x=波龄（0=点火前一交易日，强度 0）→ 曲线统一从 (0,0) 起（2026-12-10 用户定）
+		t0 = int(t[0]) - 1
+		self._age_x = np.arange(len(t) + 1, dtype=float)
+		self._age_tdi = np.concatenate([[t0], t])
 		self._tdi = t
 		self._cursor_tdi = None
 		self._cursor = None
 		self._cursor2 = None
+		self._tip = getattr(self, "_tip", None)
+		# 悬浮读数数据（K 线式浮框）：整数点上的原始值 + 日期串。
+		self._y_raw = np.concatenate([[0.0], y])
+		self._date_str = [data.date_of(int(v)) for v in self._age_tdi]
+		self._new_cnt = np.zeros(len(self._age_x))
+		if wave_df is not None and len(wave_df):
+			nw = wave_df[wave_df.is_new_entry > 0].groupby("tdi").size()
+			ni = (nw.index.to_numpy(np.int64) - t0).astype(int)
+			m = (ni >= 0) & (ni < len(self._new_cnt))
+			self._new_cnt[ni[m]] = nw.to_numpy()[m]
+		self._amt_raw = np.full(len(self._age_x), np.nan)
+		if amt_df is not None and len(amt_df):
+			ai = (amt_df.tdi.to_numpy(np.int64) - t0).astype(int)
+			av = amt_df.amt_share.to_numpy(float) * 100.0
+			m = (ai >= 0) & (ai < len(self._amt_raw))
+			self._amt_raw[ai[m]] = av[m]
 
 		# ---- 左：当前波周期曲线（过点平滑）----
-		xs, ys = _smooth_line(t, y)
+		xs, ys = _smooth_line(self._age_x, np.concatenate([[0.0], y]))
 		self.ax.fill_between(xs, ys, 0, color=th.get("ma10", "#22d3ee"), alpha=0.12)
 		self.ax.plot(xs, ys, lw=2.8, alpha=0.95, solid_capstyle="round",
 					 color=th.get("ma10", "#22d3ee"), label="波强度 当日家数/峰值")
@@ -116,7 +254,8 @@ class PoolCycleChart:
 				nt = new.index.to_numpy(np.int64)
 				nc = new.to_numpy()
 				ny = np.interp(nt, t.astype(float), y)
-				self.ax.scatter(nt, ny, s=np.minimum(8 + 4 * np.sqrt(nc), 42),
+				nx = nt - t0
+				self.ax.scatter(nx, ny, s=np.minimum(8 + 4 * np.sqrt(nc), 42),
 								color=th.get("up", "#ef4444"), alpha=0.9,
 								edgecolors=th.get("axes_bg", "#0e1420"), linewidths=1.2,
 								zorder=6, label="当日新加入池")
@@ -131,7 +270,8 @@ class PoolCycleChart:
 		if amt_df is not None and len(amt_df):
 			at = amt_df.tdi.to_numpy(np.int64)
 			av = amt_df.amt_share.to_numpy(float) * 100.0
-			ax2x, ax2y = _smooth_line(at, av)
+			ax2x, ax2y = _smooth_line(np.concatenate([[0.0], at - t0]),
+							 np.concatenate([[0.0], av]))
 			self.ax2.fill_between(ax2x, ax2y, 0, color=th.get("ma20", "#a855f7"), alpha=0.12)
 			self.ax2.plot(ax2x, ax2y, lw=2.8, alpha=0.95, solid_capstyle="round",
 						  color=th.get("ma20", "#a855f7"), label="池成交额/全市场")
@@ -145,32 +285,61 @@ class PoolCycleChart:
 						  color=th.get("text", "#c0ccdf"))
 
 		# 时间轴日期标签：共享 x，上下堆叠只留底图标签（免拥挤）。
-		ticks = np.linspace(t.min(), t.max(), min(6, len(t))).astype(int)
+		ticks = np.linspace(0, len(t), min(6, len(t) + 1)).astype(int)
 		self.ax.set_xticks(ticks)
 		self.ax.tick_params(labelbottom=False)
 		self.ax2.set_xticks(ticks)
-		self.ax2.set_xticklabels([data.date_of(x) for x in ticks], fontsize=10)
+		self.ax2.set_xticklabels(["0" if a == 0 else data.date_of(int(self._age_tdi[a]))
+								 for a in ticks], fontsize=10)
 		self.canvas.draw_idle()
 
 	# ---- 悬浮 ----
 	def _on_motion(self, event):
 		if self._tdi is None or event.inaxes not in (self.ax, self.ax2) or event.xdata is None:
 			return
-		i = int(np.argmin(np.abs(self._tdi.astype(float) - event.xdata)))
-		tdi = int(self._tdi[i])
+		i = int(np.argmin(np.abs(self._age_x - event.xdata)))
+		i = int(np.clip(i, 0, len(self._age_tdi) - 1))
+		tdi = int(self._age_tdi[i])
 		if tdi == self._cursor_tdi:
 			return
 		self._cursor_tdi = tdi
+		xp = float(self._age_x[i])
 		color = self._theme().get("ma5", "#eab308")
 		if self._cursor is None:
-			self._cursor = self.ax.axvline(tdi, color=color, lw=1.0, alpha=0.8)
-			self._cursor2 = self.ax2.axvline(tdi, color=color, lw=1.0, alpha=0.8)
+			self._cursor = self.ax.axvline(xp, color=color, lw=1.0, alpha=0.8)
+			self._cursor2 = self.ax2.axvline(xp, color=color, lw=1.0, alpha=0.8)
 		else:
-			self._cursor.set_xdata([tdi, tdi])
-			self._cursor2.set_xdata([tdi, tdi])
+			self._cursor.set_xdata([xp, xp])
+			self._cursor2.set_xdata([xp, xp])
+		self._draw_tip(i, xp)
 		self.canvas.draw_idle()
 		if self.on_hover:
 			self.on_hover(tdi)
+
+	def _draw_tip(self, i, xp):
+		"""K 线式浮框：日期 + 波强度/当日新入/成交额占比（整数点原始值）。"""
+		th = self._theme()
+		lines = [str(self._date_str[i]) if i < len(self._date_str) else ""]
+		if i == 0:
+			lines.append("点火前")
+		lines.append(f"波强度 {self._y_raw[i]:.2f}")
+		if i < len(self._new_cnt) and self._new_cnt[i] > 0:
+			lines.append(f"当日新入 {int(self._new_cnt[i])} 只")
+		if i < len(self._amt_raw) and not np.isnan(self._amt_raw[i]):
+			lines.append(f"成交额占比 {self._amt_raw[i]:.2f}%")
+		if self._tip is not None:
+			try:
+				self._tip.remove()
+			except Exception:
+				pass
+		flip = xp > (self._age_x[-1] if len(self._age_x) else 1) * 0.62
+		self._tip = self.ax.annotate(
+			"\n".join(lines), xy=(xp, 1.28),
+			xytext=(-10 if flip else 10, -6), textcoords="offset points",
+			ha="right" if flip else "left", va="top", fontsize=10,
+			color=th.get("text", "#c0ccdf"),
+			bbox=dict(boxstyle="round,pad=0.45", fc=th.get("figure_bg", "#0e1420"),
+					  ec=th.get("spine", "#2a3548"), alpha=0.92))
 
 	def _on_leave(self, _event):
 		self._cursor_tdi = None
@@ -179,6 +348,12 @@ class PoolCycleChart:
 			self._cursor2.remove()
 			self._cursor = None
 			self._cursor2 = None
-			self.canvas.draw_idle()
+		if self._tip is not None:
+			try:
+				self._tip.remove()
+			except Exception:
+				pass
+			self._tip = None
+		self.canvas.draw_idle()
 		if self.on_hover:
 			self.on_hover(None)

@@ -207,8 +207,7 @@ class LiveDetailView(StockListMixin, ChartPanelMixin):
 
 	def _try_load(self):
 		"""Try to use cached K-line data; fall back to background loading."""
-		entry = self.store.data.get(self.model_key, {})
-		meta = entry.get("meta", {})
+		meta = self.store.model_meta(self.model_key)
 		# Use dataset_latest_date (model prediction data cutoff), NOT
 		# updated_at (save timestamp), so K-line and markers align.
 		self._last_date = meta.get("dataset_latest_date", "")
@@ -225,7 +224,7 @@ class LiveDetailView(StockListMixin, ChartPanelMixin):
 		# Compute seq_len from history dates: cover from earliest buy/sell
 		# operation to last_date, so all markers fall within K-line range.
 		self._seq_len = compute_seq_len(
-			entry.get("stocks", {}), self._last_date, self.data.get_trade_date_list())
+			self.store.stock_records(self.model_key), self._last_date, self.data.get_trade_date_list())
 
 		# No preloading — stock list comes from store (instant).
 		# K-line data is loaded on-demand per stock when selected.

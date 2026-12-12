@@ -125,7 +125,13 @@ class DataManager:
 
     def set_live_store(self, data: dict):
         """直接替换实盘数据（慎用）。"""
-        self._store.data = data
+        for model_key, entry in (data or {}).items():
+            meta = dict(entry.get("meta") or {})
+            self._store.update_model(
+                model_key, str(meta.get("dataset_latest_date") or ""),
+                entry.get("stocks") or {}, seq_len=int(meta.get("seq_len") or 0),
+                extra_meta={k: v for k, v in meta.items()
+                            if k not in ("dataset_latest_date", "updated_at", "stock_count", "seq_len")})
         self._store.save()
 
     # ==================================================================

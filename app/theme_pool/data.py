@@ -39,6 +39,7 @@ class ThemePoolData:
 		self._load_err = None
 		self._pos_cache = {}
 		self._ld_by = None
+		self._vp15 = None
 
 	def ensure_base(self):
 		"""加载小表（entities/members/state）+ 交易日历；放后台线程调用。"""
@@ -129,6 +130,31 @@ class ThemePoolData:
 		return [str(self._ent.loc[e, "name_cur"]) for e in self._stock_pools.get(code, ())
 				if e in self._ent.index]
 
+	def leader_top(self, codes, upto, n=3, lookback=60):
+		"""池内当日 top3 龙头（vp15 龙头值=排名分位）及 60 日波形序列。
+		返回 (rows, ser, dates)：rows=[(code, score, rank)]，ser={code: 分位% 数组}。"""
+		if self._vp15 is None:
+			self._vp15 = pd.read_parquet(
+				f"{B}/vp15_rank.parquet",
+				columns=["date", "code", "trade_date_idx", "vp15_score", "vp15_rank",
+						  "vp15_up", "vp15_down"])
+		v = self._vp15
+		sub = v[v.code.isin(set(codes))]
+		rows = (sub[sub.trade_date_idx == int(upto)]
+				.sort_values("vp15_rank", ascending=False).head(n))
+		t0 = int(upto) - lookback + 1
+		ser, sup, sdn, dates = {}, {}, {}, None
+		for c in rows.code:
+			g = (sub[(sub.code == c) & (sub.trade_date_idx >= t0)
+					 & (sub.trade_date_idx <= int(upto))].sort_values("trade_date_idx"))
+			ser[c] = g.vp15_rank.to_numpy(float) * 100.0  # 主曲线=排名分位%
+			sup[c] = g.vp15_up.to_numpy(float)            # Σ∫上（详情用）
+			sdn[c] = g.vp15_down.to_numpy(float)          # Σ∫下（详情用）
+			if dates is None:
+				dates = [self.date_of(int(t)) for t in g.trade_date_idx]
+		return ([(r.code, float(r.vp15_score), float(r.vp15_rank))
+				 for r in rows.itertuples()], ser, dates, sup, sdn)
+
 	def wave_pool(self, pool_key, t0, upto):
 		"""波内截至 upto 日的累积池成员（特征口径：primary 事件累计并集）→
 		[(code, first_tdi 首次进池日)]，按进池先后排序。"""
@@ -138,8 +164,9 @@ class ThemePoolData:
 		g = m.groupby("code").trade_date_idx.min().sort_values()
 		return [(c, int(t)) for c, t in g.items()]
 
-	def display_pools(self, upto=None, tol=2, use_ld=True):
-		"""展示口径活跃池 {entity_id: 本波起点 tdi}（2026-12-09 用户定：跌停续池+容忍2）。
+	def display_pools(self, upto=None, tol=5, use_ld=True):
+		"""展示口径活跃池 {entity_id: 本波起点 tdi}（2026-12-09 用户定：跌停续池；
+		2026-12-10 容忍 2→5 对齐特征链 v2「≤5 天复活=同一周期」）。
 
 		进池 = 涨停归因事件；续池 = 归因事件 或 池内成员当日跌停（仅续不进池）；
 		连续 ≤tol 个零事件日不断池，超了整池清零重开。仅展示层使用——特征链
@@ -153,6 +180,12 @@ class ThemePoolData:
 			self._ld_by = {t: set(g.code) for t, g in _e[_e.ch == 1].groupby("tdi")}
 		by_ent = {int(e): {int(t): set(g.code) for t, g in ge.groupby("trade_date_idx")}
 						for e, ge in self._mem_full.groupby("entity_id")}
+		# 非题材剔除（ST板块/次新股/业绩增长等伪题材；唯一事实源=nontheme_registry）
+		try:
+			from AshareData.datautils.dataloaders.feature_build.nontheme_registry import filtered_ids
+			by_ent = {e: by for e, by in by_ent.items() if e not in filtered_ids()}
+		except Exception as _exc:
+			print(f"[nontheme] 展示池过滤跳过: {_exc}")
 		w0 = max(0, upto - 750)
 		out = {}
 		for e, by in by_ent.items():
