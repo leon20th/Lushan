@@ -25,10 +25,14 @@ FILTER_COLUMN_TYPES = {
 	"name": "text",
 	"day_status": "text",
 	"kpl_theme": "text",
+	"leader": "number",
+	"leader30": "number",
 	"gain5": "number",
+	"day_change": "number",
 	"position": "text",
 	"terminal_return": "number",
 	"last_trade_return": "number",
+	"quality_score": "number",
 	"last_action": "text",
 	"prob_buy": "number",
 	"prob_sell": "number",
@@ -38,12 +42,29 @@ FILTER_COLUMN_TYPES = {
 	"nav": "number",
 }
 
+# 展示单位为百分数的列：筛选框按 % 输入（×100），状态仍存原始小数。
+FILTER_COLUMN_UNITS = {
+	"terminal_return": "%",
+	"last_trade_return": "%",
+	"gain5": "%",
+	"day_change": "%",
+}
+
+# 枚举列：筛选框用下拉选择（值从当前数据动态取）。
+FILTER_COLUMN_ENUMS = {
+	"day_status": ("涨停", "跌停", "停牌", "正常"),
+	"position": ("持仓", "空仓"),
+	"last_action": ("买入", "卖出", "持股", "观望", "ST强平"),
+}
+
 logger = get_logger("Lushan.ui.stock_table")
 
 # 实盘股票列表默认列（实盘页/题材池同款表头）。
 DEFAULT_COLS = [
 	("code", "代码", 100), ("name", "名称", 130), ("day_status", "当天状态", 90),
-	("kpl_theme", "KPL题材", 180), ("gain5", "5日涨幅", 90),
+	("kpl_theme", "KPL题材", 180), ("leader", "龙头值排名", 110),
+	("leader30", "30日最高龙头排名", 150),
+	("gain5", "5日涨幅", 90),
 	("day_change", "当天涨幅", 90),
 	("position", "持仓", 80),
 	("terminal_return", "总收益率", 130), ("last_trade_return", "末笔收益率", 130),
@@ -60,6 +81,8 @@ _COL_TIPS = {
 	"name": "股票名称",
 	"day_status": "当天涨跌停 / 停牌状态",
 	"kpl_theme": "开盘啦涨停题材归类（板数仅当天涨停时显示）",
+	"leader": "龙头值排名：vp15 龙头度当日截面名次（1 = 最龙头，越大越靠后；-- = 未参排/停牌/次新/ST）",
+	"leader30": "30日最高龙头排名：近 30 个交易日（含当日）内 vp15 最好名次（1 = 最龙头；-- = 窗口内未参排）",
 	"gain5": "最近 5 个交易日累计涨幅",
 	"day_change": "当天涨幅（c1430 实盘=14:30 口径）",
 	"position": "当前持仓状态",
@@ -288,33 +311,30 @@ class StockTableMixin:
 					anchor="c",
 					tags=(f"sort_{i}"))
 
-			# Filter icon (right-aligned).
-			filter_color = c(CTkColors.ACCENT_TEXT) if self._col_filter_states.get(col_id, {}).get("enabled") else c(CTkColors.MUTED)
+			# 筛选图标（右对齐）：漏斗三横线 + 24×24 点击热区；启用时高亮底。
+			active = bool(self._col_filter_states.get(col_id, {}).get("enabled"))
 			icon_y = self._header_height // 2
-			if self._col_filter_states.get(col_id, {}).get("enabled"):
+			self._header_canvas.create_rectangle(
+				icon_x - 12, icon_y - 12, icon_x + 12, icon_y + 12,
+				fill=c(CTkColors.TOPBAR_BG), outline="",
+				tags=(f"filter_{i}",))
+			if active:
 				self._header_canvas.create_oval(
 					icon_x - 10, icon_y - 10, icon_x + 10, icon_y + 10,
 					fill=c(CTkColors.BTN_PRIMARY_BG), outline="",
-					tags=(f"filter_{i}"))
-				self._header_canvas.create_text(
-					icon_x, icon_y,
-					text="F", fill=c(CTkColors.TEXT),
-					font=(FONT_FAMILY, 12, "bold"),
-					anchor="c",
-					tags=(f"filter_{i}"))
-			else:
-				self._header_canvas.create_text(
-					icon_x, icon_y,
-					text="F", fill=filter_color,
-					font=(FONT_FAMILY, 12),
-					anchor="c",
-					tags=(f"filter_{i}"))
+					tags=(f"filter_{i}",))
+			fc = c(CTkColors.TEXT) if active else c(CTkColors.MUTED)
+			for dy, half in ((-5, 6), (0, 3.5), (5, 1.5)):
+				self._header_canvas.create_line(
+					icon_x - half, icon_y + dy, icon_x + half, icon_y + dy,
+					fill=fc, width=2, capstyle="round",
+					tags=(f"filter_{i}",))
 
 			self._header_canvas.tag_bind(f"col_{i}", "<Button-1>", lambda _e=None, c=col_id: self._sort_by_column(c))
-			self._header_canvas.tag_bind(f"col_{i}", "<Enter>", lambda _e=None: self._header_canvas.configure())
+			self._header_canvas.tag_bind(f"col_{i}", "<Enter>", lambda _e=None: self._header_canvas.configure(cursor="hand2"))
 			self._header_canvas.tag_bind(f"col_{i}", "<Leave>", lambda _e=None: self._header_canvas.configure(cursor=""))
 			self._header_canvas.tag_bind(f"filter_{i}", "<Button-1>", lambda _e=None, c=col_id: self._open_column_filter_dialog(c))
-			self._header_canvas.tag_bind(f"filter_{i}", "<Enter>", lambda _e=None: self._header_canvas.configure())
+			self._header_canvas.tag_bind(f"filter_{i}", "<Enter>", lambda _e=None: self._header_canvas.configure(cursor="hand2"))
 			self._header_canvas.tag_bind(f"filter_{i}", "<Leave>", lambda _e=None: self._header_canvas.configure(cursor=""))
 
 			x += w
@@ -643,8 +663,30 @@ class StockTableMixin:
 		for i, w in enumerate(self._col_widths):
 			total += w
 			if x < total:
-				return _COL_TIPS.get(self._col_ids[i], "")
+				col_id = self._col_ids[i]
+				tip = _COL_TIPS.get(col_id, "")
+				desc = self._filter_desc(col_id)
+				return f"{tip}\n当前筛选：{desc}" if desc else tip
 		return ""
+
+	def _filter_desc(self, col_id: str) -> str:
+		"""列当前筛选条件的可读描述（无启用筛选 → ''）。"""
+		state = self._col_filter_states.get(col_id)
+		if not state or not state.get("enabled"):
+			return ""
+		if state.get("filter_type") == "number":
+			unit = FILTER_COLUMN_UNITS.get(col_id, "")
+			scale = 100.0 if unit == "%" else 1.0
+			parts = []
+			try:
+				if str(state.get("min", "")).strip():
+					parts.append(f"≥{float(state['min']) * scale:g}{unit}")
+				if str(state.get("max", "")).strip():
+					parts.append(f"≤{float(state['max']) * scale:g}{unit}")
+			except (TypeError, ValueError):
+				return str(state.get("min", "")) + " " + str(state.get("max", ""))
+			return " ".join(parts)
+		return str(state.get("text", ""))
 
 	def _cell_tip_from_event(self, event) -> str:
 		"""ToolTip 文本回调：按悬停坐标取行/列，KPL题材列返回涨停详细原因。"""
@@ -733,7 +775,8 @@ class StockTableMixin:
 			self._sort_reverse = not self._sort_reverse
 		else:
 			self._sort_column = col
-			self._sort_reverse = True
+			# 排名列升序=最优在前（1 = 最龙头），其余列默认降序。
+			self._sort_reverse = col not in ("leader", "leader30")
 		if self._table_rows:
 			key_map = {
 				"terminal_return": "_terminal_ret",
@@ -742,6 +785,9 @@ class StockTableMixin:
 				"quality_score": "_quality_score",
 				"trade_count": "_trade_count",
 				"gain5": "_gain5",
+				"day_change": "_day_change",
+				"leader": "_vp15_rank",
+				"leader30": "_vp15_best30",
 			}
 			internal_key = key_map.get(col, col)
 			rev = self._sort_reverse
@@ -823,6 +869,10 @@ class StockTableMixin:
 						"prob_observe": "_prob_observe",
 						"trade_count": "_trade_count",
 						"gain5": "_gain5",
+						"day_change": "_day_change",
+						"quality_score": "_quality_score",
+						"leader": "_vp15_rank",
+						"leader30": "_vp15_best30",
 					}.get(col_id, col_id)
 					raw_value = row.get(raw_key)
 					if raw_value is None:
@@ -878,6 +928,10 @@ class StockTableMixin:
 				"prob_observe": "_prob_observe",
 				"trade_count": "_trade_count",
 				"gain5": "_gain5",
+				"day_change": "_day_change",
+				"quality_score": "_quality_score",
+				"leader": "_vp15_rank",
+				"leader30": "_vp15_best30",
 			}
 			internal_key = key_map.get(self._sort_column, self._sort_column)
 			rev = self._sort_reverse
@@ -896,105 +950,175 @@ class StockTableMixin:
 		self._refresh_filter_status()
 
 	def _open_column_filter_dialog(self, col_id: str):
-		col_index = self._col_ids.index(col_id)
-		col_label = self._col_labels[col_index]
+		# 单实例：已开着的筛选窗先关掉；点同一列图标 = 收起。
+		prev = getattr(self, "_filter_dialog", None)
+		prev_col = getattr(self, "_filter_dialog_col", None)
+		if prev is not None:
+			self._filter_dialog = self._filter_dialog_col = None
+			prev.destroy()
+			if prev_col == col_id:
+				return
+		col_label = self._col_labels[self._col_ids.index(col_id)]
 		state = dict(self._col_filter_states.get(col_id, {}))
-		sort_reverse = tk.BooleanVar(value=state.get("sort_reverse", self._sort_reverse))
 		filter_type = FILTER_COLUMN_TYPES.get(col_id, "text")
-		min_value = tk.StringVar(value=state.get("min", ""))
-		max_value = tk.StringVar(value=state.get("max", ""))
-		match_type = tk.StringVar(value=state.get("match_type", "contains"))
+		unit = FILTER_COLUMN_UNITS.get(col_id, "")
+		scale = 100.0 if unit == "%" else 1.0
 		parent = self._data_canvas.winfo_toplevel()
 
-		dialog, card = create_styled_dialog(parent, title=f"{col_label} 列筛选", width=620, height=340)
+		dialog, card = create_styled_dialog(
+			parent, title=f"筛选 · {col_label}", width=560, height=300,
+			dismiss_on_outside=True)
+		self._filter_dialog = dialog
+		self._filter_dialog_col = col_id
 
-		head = ctk.CTkFrame(card, fg_color=CTkColors.CARD_BG)
-		head.pack(fill=X, pady=(18, 12))
-		ctk.CTkLabel(
-			head, text=f"{col_label} 筛选与排序", fg_color=CTkColors.CARD_BG,
-			text_color=CTkColors.TEXT, font=(FONT_FAMILY, 16, "bold")).pack(anchor="w")
+		row = ctk.CTkFrame(card, fg_color=CTkColors.CARD_BG)
+		row.pack(fill=X, pady=(14, 8))
+		LABEL_CFG = dict(
+			fg_color=CTkColors.CARD_BG, text_color=CTkColors.TEXT,
+			font=(FONT_FAMILY, 13, "bold"))
+		hint = ctk.CTkLabel(
+			card, text="", fg_color=CTkColors.CARD_BG, text_color=CTkColors.MUTED,
+			font=(FONT_FAMILY, 12), anchor="w", justify="left", wraplength=500)
+		hint.pack(fill=X, pady=(0, 2))
+		preview = ctk.CTkLabel(
+			card, text="", fg_color=CTkColors.CARD_BG, text_color=CTkColors.ACCENT_TEXT,
+			font=(FONT_FAMILY, 12, "bold"), anchor="w")
+		preview.pack(fill=X, pady=(0, 2))
+		err_lbl = ctk.CTkLabel(
+			card, text="", fg_color=CTkColors.CARD_BG, text_color=CTkColors.DANGER,
+			font=(FONT_FAMILY, 12, "bold"), anchor="w")
+		err_lbl.pack(fill=X)
 
-		sort_frame = ctk.CTkFrame(card, fg_color=CTkColors.CARD_BG)
-		sort_frame.pack(fill=X, pady=(0, 12))
-		ctk.CTkLabel(
-			sort_frame, text="排序方向", fg_color=CTkColors.CARD_BG, text_color=CTkColors.TEXT,
-			font=(FONT_FAMILY, 13, "bold")).pack(side=LEFT)
-		radio_asc = ctk.CTkRadioButton(
-			sort_frame, text="升序", variable=sort_reverse, value=False,
-			fg_color=CTkColors.CARD_BG, border_color=CTkColors.BORDER,
-			hover_color=CTkColors.ACCENT, text_color=CTkColors.TEXT,
-			font=(FONT_FAMILY, 13))
-		radio_desc = ctk.CTkRadioButton(
-			sort_frame, text="降序", variable=sort_reverse, value=True,
-			fg_color=CTkColors.CARD_BG, border_color=CTkColors.BORDER,
-			hover_color=CTkColors.ACCENT, text_color=CTkColors.TEXT,
-			font=(FONT_FAMILY, 13))
-		radio_asc.pack(side=LEFT, padx=(18, 0))
-		radio_desc.pack(side=LEFT, padx=(18, 0))
+		def _disp(raw) -> str:
+			"""状态(原始值) → 界面显示值（百分数列 ×100）。"""
+			if str(raw if raw is not None else "").strip() == "":
+				return ""
+			try:
+				return f"{float(raw) * scale:g}"
+			except (TypeError, ValueError):
+				return str(raw)
 
-		conditions_frame = ctk.CTkFrame(card, fg_color=CTkColors.CARD_BG)
-		conditions_frame.pack(fill=X, pady=(0, 8))
+		def _num(text: str):
+			text = str(text).strip().rstrip("%").strip()
+			return float(text) if text else None
+
+		enum_var = match_var = text_entry = None
 		if filter_type == "number":
-			min_label = ctk.CTkLabel(conditions_frame, text="最小值", fg_color=CTkColors.CARD_BG, text_color=CTkColors.TEXT, font=(FONT_FAMILY, 13, "bold"))
-			min_label.grid(row=0, column=0, sticky="w")
-			min_entry = create_entry(conditions_frame, textvariable=min_value, width=14)
-			min_entry.grid(row=0, column=1, padx=(8, 24), sticky="w")
-			max_label = ctk.CTkLabel(conditions_frame, text="最大值", fg_color=CTkColors.CARD_BG, text_color=CTkColors.TEXT, font=(FONT_FAMILY, 13, "bold"))
-			max_label.grid(row=0, column=2, sticky="w")
-			max_entry = create_entry(conditions_frame, textvariable=max_value, width=14)
-			max_entry.grid(row=0, column=3, padx=(8, 0), sticky="w")
+			min_value = StringVar(value=_disp(state.get("min")))
+			max_value = StringVar(value=_disp(state.get("max")))
+			ctk.CTkLabel(row, text="最小值 ≥", **LABEL_CFG).pack(side=LEFT)
+			min_entry = create_entry(
+				row, textvariable=min_value, width=110, placeholder_text="不限")
+			min_entry.pack(side=LEFT, padx=(8, 4))
+			if unit:
+				ctk.CTkLabel(row, text=unit, fg_color=CTkColors.CARD_BG,
+							 text_color=CTkColors.MUTED,
+							 font=(FONT_FAMILY, 12)).pack(side=LEFT)
+			ctk.CTkLabel(row, text="最大值 ≤", **LABEL_CFG).pack(side=LEFT, padx=(24, 0))
+			max_entry = create_entry(
+				row, textvariable=max_value, width=110, placeholder_text="不限")
+			max_entry.pack(side=LEFT, padx=(8, 4))
+			if unit:
+				ctk.CTkLabel(row, text=unit, fg_color=CTkColors.CARD_BG,
+							 text_color=CTkColors.MUTED,
+							 font=(FONT_FAMILY, 12)).pack(side=LEFT)
+			hint.configure(text=(f"按数值区间筛选，单位 {unit}（输入 5 表示 5%）；"
+								 "两栏可只填一个，留空 = 不限。" if unit else
+								 "按数值区间筛选；两栏可只填一个，留空 = 不限。"))
 
-			def _has_filter_content():
-				return bool(min_value.get().strip() or max_value.get().strip())
+			def _preview(*_a):
+				try:
+					lo, hi = _num(min_value.get()), _num(max_value.get())
+				except ValueError:
+					preview.configure(text="输入无效")
+					return
+				lo = lo / scale if lo is not None else None
+				hi = hi / scale if hi is not None else None
+				fmt = (lambda v: f"{v * scale:g}{unit}")
+				if lo is None and hi is None:
+					preview.configure(text="未设置条件（不筛选）")
+				elif lo is not None and hi is not None:
+					preview.configure(text=f"保留：{fmt(lo)} ≤ 值 ≤ {fmt(hi)}")
+				elif lo is not None:
+					preview.configure(text=f"保留：值 ≥ {fmt(lo)}")
+				else:
+					preview.configure(text=f"保留：值 ≤ {fmt(hi)}")
+			min_value.trace_add("write", _preview)
+			max_value.trace_add("write", _preview)
+			_preview()
+		elif col_id in FILTER_COLUMN_ENUMS:
+			rows_now = self._all_rows or self._table_rows or []
+			present = {str(r.get(col_id, "")) for r in rows_now
+					   if isinstance(r, dict) and not r.get("__add_row__")}
+			vals = [v for v in FILTER_COLUMN_ENUMS[col_id] if not present or v in present]
+			cur = str(state.get("text", ""))
+			if cur and cur not in vals:
+				vals.append(cur)
+			enum_var = StringVar(value=cur or "（不限）")
+			ctk.CTkLabel(row, text="选择值", **LABEL_CFG).pack(side=LEFT)
+			ctk.CTkComboBox(
+				row, variable=enum_var, state="readonly",
+				values=["（不限）"] + vals, width=200,
+				font=(FONT_FAMILY, 13)).pack(side=LEFT, padx=(8, 0))
+			hint.configure(text="选择某一项后只显示该值；选「（不限）」= 清除筛选。")
 		else:
-			match_label = ctk.CTkLabel(conditions_frame, text="匹配方式", fg_color=CTkColors.CARD_BG, text_color=CTkColors.TEXT, font=(FONT_FAMILY, 13, "bold"))
-			match_label.grid(row=0, column=0, sticky="w")
-			match_menu = ctk.CTkComboBox(conditions_frame, variable=match_type, state="readonly", values=["contains", "exact", "startswith", "endswith"], width=180)
-			match_menu.grid(row=0, column=1, padx=(8, 24), sticky="w")
-			text_label = ctk.CTkLabel(conditions_frame, text="文本", fg_color=CTkColors.CARD_BG, text_color=CTkColors.TEXT, font=(FONT_FAMILY, 13, "bold"))
-			text_label.grid(row=0, column=2, sticky="w")
-			text_entry = create_pinyin_entry(conditions_frame, font=(FONT_FAMILY, 13))
-			text_entry.grid(row=0, column=3, padx=(8, 0), sticky="w")
+			match_var = StringVar(value=state.get("match_type", "contains"))
+			ctk.CTkLabel(row, text="匹配方式", **LABEL_CFG).pack(side=LEFT)
+			ctk.CTkComboBox(
+				row, variable=match_var, state="readonly",
+				values=["contains", "exact", "startswith", "endswith"],
+				width=130, font=(FONT_FAMILY, 13)).pack(side=LEFT, padx=(8, 24))
+			ctk.CTkLabel(row, text="关键词", **LABEL_CFG).pack(side=LEFT)
+			text_entry = create_pinyin_entry(row, font=(FONT_FAMILY, 13))
+			text_entry.pack(side=LEFT, padx=(8, 0))
 			text_entry.set_text(state.get("text", ""))
-
-			def _has_filter_content():
-				return bool(text_entry.get().strip())
+			hint.configure(text="包含 / 精确 / 开头 / 结尾匹配；留空 = 清除筛选。")
 
 		button_row = ctk.CTkFrame(card, fg_color=CTkColors.CARD_BG)
-		button_row.pack(fill=X, pady=(18, 0))
+		button_row.pack(fill=X, pady=(14, 0))
+
+		def _set_err(msg: str):
+			err_lbl.configure(text=msg)
 
 		def apply_filter():
-			# Auto-enable when filter content is non-empty; disable when empty.
-			has_content = _has_filter_content()
-			state["enabled"] = has_content
-			state["sort_reverse"] = sort_reverse.get()
-			state["filter_type"] = filter_type
-			state["min"] = min_value.get().strip()
-			state["max"] = max_value.get().strip()
-			state["match_type"] = match_type.get()
+			# 筛选与排序解耦：只改筛选状态，不动当前排序。
 			if filter_type == "number":
-				state["text"] = ""
+				try:
+					lo, hi = _num(min_value.get()), _num(max_value.get())
+				except ValueError:
+					_set_err("请输入数字（可带 % 号，如 5 或 5%）")
+					return
+				lo = lo / scale if lo is not None else None   # 输入按展示单位 → 原始值
+				hi = hi / scale if hi is not None else None
+				if lo is not None and hi is not None and lo > hi:
+					_set_err("最小值不能大于最大值")
+					return
+				if lo is None and hi is None:
+					self._col_filter_states.pop(col_id, None)
+				else:
+					self._col_filter_states[col_id] = dict(
+						filter_type="number", enabled=True, text="",
+						min=lo if lo is not None else "", max=hi if hi is not None else "")
+			elif enum_var is not None:
+				v = enum_var.get()
+				if not v or v == "（不限）":
+					self._col_filter_states.pop(col_id, None)
+				else:
+					self._col_filter_states[col_id] = dict(
+						filter_type="text", enabled=True, text=v, match_type="exact")
 			else:
-				state["text"] = text_entry.get().strip()
-			if not has_content:
-				self._col_filter_states.pop(col_id, None)
-			else:
-				self._col_filter_states[col_id] = state
-			self._sort_column = col_id
-			self._sort_reverse = sort_reverse.get()
+				t = text_entry.get().strip()
+				if not t:
+					self._col_filter_states.pop(col_id, None)
+				else:
+					self._col_filter_states[col_id] = dict(
+						filter_type="text", enabled=True, text=t,
+						match_type=match_var.get())
 			dialog.destroy()
 			self._refresh_column_filter()
 
 		def clear_filter():
-			min_value.set("")
-			max_value.set("")
-			match_type.set("contains")
-			if filter_type != "number":
-				text_entry.set_text("")
-			state.clear()
 			self._col_filter_states.pop(col_id, None)
-			self._sort_column = col_id
-			self._sort_reverse = sort_reverse.get()
 			dialog.destroy()
 			self._refresh_column_filter()
 
@@ -1002,10 +1126,14 @@ class StockTableMixin:
 		clear_btn.pack(side=LEFT)
 		apply_btn = ctk.CTkButton(button_row, text="应用", command=apply_filter, fg_color=CTkColors.BTN_PRIMARY_BG, text_color=CTkColors.BTN_PRIMARY_TEXT, font=(FONT_FAMILY, 12, "bold"))
 		apply_btn.pack(side=RIGHT)
-		finalize_styled_dialog(parent, dialog, 520, 320, focus_widget=apply_btn)
-		dialog.bind("<Escape>", lambda e: dialog.destroy())
+		cancel_btn = ctk.CTkButton(button_row, text="取消", command=dialog.destroy, fg_color=CTkColors.CARD_ALT_BG, text_color=CTkColors.TEXT, font=(FONT_FAMILY, 12, "bold"))
+		cancel_btn.pack(side=RIGHT, padx=(0, 8))
+		# 焦点落在「应用」而非输入框：避免开窗后直接敲字误填进最小值。
+		finalize_styled_dialog(parent, dialog, 560, 300, focus_widget=apply_btn)
 		dialog.bind("<Return>", lambda _event: apply_filter())
 		dialog.wait_window()
+		if self._filter_dialog is dialog:
+			self._filter_dialog = self._filter_dialog_col = None
 
 
 class StockTable(StockTableMixin):

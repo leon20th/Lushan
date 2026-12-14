@@ -58,7 +58,7 @@ class DataManager:
 
         # ---- 涨跌停索引（原因 + 名单，parquet 数据源） ----
         self._limit_reason_store: Optional[LimitReasonStore] = None
-        self._c1430_cache: dict = {}
+        self._c1430_cache: dict = {}          # c1430 伪涨停键表（键 "ud"）
 
         # ---- 开盘啦涨停事件索引（kpl_events.parquet） ----
         self._kpl_hit_store: Optional[KplHitStore] = None
@@ -67,8 +67,10 @@ class DataManager:
         self._notrade_stocks: dict = {}
         self._notrade_mtime = None
 
-        # ---- 日线收盘价缓存（get_close_on/get_gain_over；按 v2 文件 mtime 失效） ----
-        self._close_cache: dict = {}
+        # ---- 行情常驻快照（页存储尾 2 页 × 3 列；kind → 数组，会话内构建一次） ----
+        self._page_cols_cache: dict = {}      # {root_dir: {列名: 索引}}（columns.json）
+        self._recent_cache: dict = {}
+        self._recent_locks: dict = {}         # kind → Lock（两口径互不阻塞）
 
         # ---- 自选股分类 ----
         self._watchlist_store: Optional[WatchlistStore] = None
@@ -263,111 +265,167 @@ class DataManager:
         self._notrade_mtime = None
 
     def warm_c1430_async(self):
-        """后台预热 kline_1430 紧凑缓存（全市场尾两页列），首建表格零等待。"""
-        import threading
+        """后台并行构建两口径常驻快照（各自独立锁；表格口径混合时不互相阻塞）。"""
 
-        def _warm():
+        def _warm(kind):
             try:
-                from AshareData.paths import BUILT_DATA_DIR
-                root = f"{BUILT_DATA_DIR}/loader_npy_c1430/kline_1430"
-                for d in sorted(os.listdir(root)):
-                    if os.path.isdir(f"{root}/{d}"):
-                        self._k1430_rows(d)
+                self._recent(kind)
             except Exception:
                 pass
 
-        threading.Thread(target=_warm, daemon=True).start()
+        for kind in ("kline", "kline_1430"):
+            threading.Thread(target=_warm, args=(kind,), daemon=True).start()
 
     # ==================================================================
-    # kline close — 单股指定日期收盘价 / N 日涨幅（v2 读时复权，按 mtime 缓存）
+    # 收盘价 / N 日涨幅 — 页存储常驻快照（2026-12-13）
+    #   loader_npy_c1430/kline      日线（前复权，官方 pctChg）
+    #   loader_npy_c1430/kline_1430 盘中 14:30 口径
+    # 数据已构建好 → 启动时把全市场尾 16 行的 3 列一次读进内存常驻
+    # （5438 票 × 16 行 × 3 列 ≈ 1MB/口径），此后查询零 I/O。
+    # 行数定 16：表格三列最深只用到 5 日涨幅（6 行）；取 512 行会让每票
+    # 碰满 380KB × 两分片（全市场 2GB/口径，冷读拖慢启动 8s+）。更深的
+    # 历史（详情页/选更早日期）走按需页读，不预载。
+    # 绝不可按列切宽表（那会把整片 190 列×256 行都翻一遍，实测慢 10×）。
     # ==================================================================
+    def _page_cols(self, root: str) -> dict:
+        """页存储 columns.json → {列名: 索引}（按 root 缓存）。"""
+        import json
+        cols = self._page_cols_cache.get(root)
+        if cols is None:
+            with open(f"{root}/columns.json", encoding="utf-8") as fh:
+                names = json.load(fh)["cols"]
+            cols = {name: i for i, name in enumerate(names)}
+            self._page_cols_cache[root] = cols
+        return cols
+
+    _RECENT_ROWS = 16                         # 常驻尾行数（覆盖 5 日涨幅 6 行 + 余量）
+
+    def _build_recent(self, kind: str) -> dict:
+        """全市场尾 16 行 × 3 列 → 常驻数组（mmap 窄拷贝一次，~1s）。"""
+        import glob
+        import numpy as np
+        from AshareData.paths import BUILT_DATA_DIR
+        root = f"{BUILT_DATA_DIR}/loader_npy_c1430/{kind}"
+        cols = self._page_cols(root)
+        idx = [cols["trade_date_idx"], cols["close"], cols["pctChg"]]
+        R = self._RECENT_ROWS
+        codes = sorted(d for d in os.listdir(root) if os.path.isdir(f"{root}/{d}"))
+        n = len(codes)
+        tdis = np.zeros((n, R), dtype=np.int32)
+        close = np.full((n, R), np.nan, dtype=np.float32)
+        pct = np.full((n, R), np.nan, dtype=np.float32)
+        lens = np.zeros(n, dtype=np.int32)
+        row = {}
+        for i, code in enumerate(codes):
+            parts = sorted(glob.glob(f"{root}/{code}/part_*.npy"))[-2:]
+            if not parts:
+                continue
+            got = 0                      # 只读尾行；尾分片不够再补上一分片
+            for p in reversed(parts):
+                if got >= R:
+                    break
+                a = np.load(p, mmap_mode="r")
+                take = min(R - got, int(a.shape[0]))
+                seg = np.asarray(a[-take:][:, idx], dtype=np.float32)
+                tdis[i, R - got - take:R - got] = seg[:, 0]
+                close[i, R - got - take:R - got] = seg[:, 1]
+                pct[i, R - got - take:R - got] = seg[:, 2]
+                got += take
+            if got:
+                lens[i] = got
+                row[code] = i
+        return dict(row=row, lens=lens, tdis=tdis, close=close, pct=pct)
+
+    def _recent(self, kind: str) -> dict:
+        """{kind} 常驻快照（会话内构建一次；按口径独立锁）。"""
+        snap = self._recent_cache.get(kind)
+        if snap is not None:
+            return snap
+        lock = self._recent_locks.setdefault(kind, threading.Lock())
+        with lock:
+            snap = self._recent_cache.get(kind)
+            if snap is None:
+                snap = self._build_recent(kind)
+                self._recent_cache[kind] = snap
+        return snap
+
+    def reload_recent(self):
+        """丢弃常驻行情快照（数据更新后调用；下次查询重建）。"""
+        self._recent_cache.clear()
+
+    def _rows(self, kind: str, code: str):
+        """(tdis, closes, pcts) 常驻快照中该票的尾段；无该票 → (None, None, None)。"""
+        snap = self._recent(kind)
+        r = snap["row"].get(str(code).strip())
+        if r is None:
+            return None, None, None
+        k = self._RECENT_ROWS - int(snap["lens"][r])
+        return snap["tdis"][r, k:], snap["close"][r, k:], snap["pct"][r, k:]
+
+    def _k1430_rows(self, code: str):
+        """(tdis, closes, pcts)：kline_1430 尾段（14:30 口径，常驻快照）。"""
+        return self._rows("kline_1430", code)
+
+    def _kline_rows(self, code: str):
+        """(tdis, closes, pcts)：日线 kline 尾段（前复权 + 官方 pctChg，常驻快照）。"""
+        return self._rows("kline", code)
+
+    # ---- 口径选择（2026-12-14）：已完成日=日线终值；未完成日（盘中）=kline_1430 快照 ----
+    def _complete_tdi(self) -> Optional[int]:
+        """夜间链最新完整交易日 tdi（base_feature meta latest_date）；无 → None。"""
+        from AshareData.utils.exchanges_utils.a_open import get_trade_date_idx
+        d = str(self.get_dataset_meta().get("latest_date", ""))[:10].replace("-", "")
+        t = get_trade_date_idx(d) if d else -1
+        return t if t > 0 else None
+
+    def is_intraday_date(self, date_key: str) -> bool:
+        """该日是否未完成（> 夜间链最新完整交易日）→ 展示需用 14:30 快照口径。"""
+        from AshareData.utils.exchanges_utils.a_open import get_trade_date_idx
+        t = get_trade_date_idx(str(date_key).replace("-", "")[:8])
+        if t <= 0:
+            return False
+        cut = self._complete_tdi()
+        return cut is None or t > cut
+
+    def _market_rows(self, code: str, date_key: str, c1430: bool):
+        """(tdis, closes, pcts)：已完成日 → 日线（收盘终值）；未完成日 → kline_1430。"""
+        if c1430 and self.is_intraday_date(date_key):
+            return self._k1430_rows(code)
+        return self._kline_rows(code)
+
     def get_close_on(self, code: str, date_key: str, c1430: bool = False) -> Optional[float]:
-        """{code} 在 {date_key(YYYY-MM-DD)} 的收盘价；文件缺失/无法解析 → None。
-
-        读 v2 日线（前复权）取目标日（缺失回退最新收盘）；c1430=True 改读
-        kline_1430 页（14:30 口径收盘，与 c1430 实盘特征同源）。"""
-        if c1430:
-            tdis, closes, _ = self._k1430_rows(code)
-            i = self._k1430_idx(tdis, date_key)
-            return closes[i] if i is not None else None
-        rows = self._close_rows(code)
-        dk = str(date_key).replace("-", "")[:8]
-        for d, cl in rows:
-            if str(d).replace("-", "")[:8] == dk:
-                return cl
-        return rows[-1][1] if rows else None
+        """{code} 在 {date_key} 的收盘价（页存储尾窗；无该日回退最新一行，无数据 → None）。"""
+        tdis, closes, _p = self._market_rows(code, date_key, c1430)
+        i = self._k1430_idx(tdis, date_key)
+        return float(closes[i]) if i is not None else None
 
     def get_gain_over(self, code: str, date_key: str, days: int = 5,
                       c1430: bool = False) -> Optional[float]:
-        """{code} 截至 {date_key} 的 N 个交易日涨幅：close[t] / close[t-N] − 1。
+        """{code} 截至 {date_key} 的 N 日涨幅 close[t]/close[t-N]−1（前复权尾窗）。
 
-        历史不足或文件缺失 → None；c1430=True 改用 kline_1430（14:30 口径）序列。"""
-        dk = str(date_key).replace("-", "")[:8]
-        if c1430:
-            tdis, closes, _ = self._k1430_rows(code)
-            i = self._k1430_idx(tdis, dk)
-            if i is None or i < days:
+        盘中日：分子=今日 14:30 快照收盘，分母=日线 t-N 终值（已完成日）；
+        已完成日（含 c1430 历史回看）：两瑞均日线终值。历史不足/无数据 → None。"""
+        if c1430 and self.is_intraday_date(date_key):
+            import numpy as np
+            tdis, closes, _p = self._k1430_rows(code)
+            i = self._k1430_idx(tdis, date_key)
+            if tdis is None or i is None:
                 return None
-            base = closes[i - days]
-            return closes[i] / base - 1.0 if base > 0 else None
-        rows = self._close_rows(code)
-        if not rows:
+            t = int(tdis[i])
+            dtdis, dcloses, _dp = self._kline_rows(code)
+            if dtdis is None:
+                return None
+            b = int(np.searchsorted(dtdis, t - days))
+            if b >= len(dtdis) or int(dtdis[b]) != t - days:
+                return None
+            base = float(dcloses[b])
+            return float(closes[i] / base - 1.0) if base > 0 else None
+        tdis, closes, _p = self._kline_rows(code)
+        i = self._k1430_idx(tdis, date_key)
+        if i is None or i < days:
             return None
-        i = next((j for j, r in enumerate(rows)
-                  if str(r[0]).replace("-", "")[:8] == dk), len(rows) - 1)
-        if i < days:
-            return None
-        base = rows[i - days][1]
-        return rows[i][1] / base - 1.0 if base > 0 else None
-
-    def _close_rows(self, code: str) -> list:
-        """ts 日线前复权 [(date, close), ...]（读时复权 adapter；按文件 mtime 缓存；缺失 → []）。"""
-        from AshareData.paths import DAILY_KLINE_TS_DIR
-        from AshareData.utils.kline_data_utils.kline_ts_reader import close_rows
-        path = f"{DAILY_KLINE_TS_DIR}/{code}.csv"
-        try:
-            mtime = os.path.getmtime(path)
-        except OSError:
-            return []
-        cached = self._close_cache.get(code)
-        if cached is None or cached[0] != mtime:
-            cached = (mtime, close_rows(code))
-            self._close_cache[code] = cached
-        return cached[1]
-
-    # ==================================================================
-    # c1430 口径（盘中 14:30 快照）— kline_1430 页 / updown_c1430 键表直读
-    # ==================================================================
-    def _k1430_rows(self, code: str):
-        """(tdis, closes, pcts)：kline_1430 尾两页的 14:30 口径列（向量化紧凑缓存）。
-
-        仅取尾 ~512 行（表格查询都在近期：当日/近 5 日/最新收盘）；tdis 升序，
-        查日用 _k1430_idx（searchsorted）；按 mtime 缓存。"""
-        import glob
-        import json
-        import numpy as np
-        from AshareData.paths import BUILT_DATA_DIR
-        key = str(code).strip()
-        root = f"{BUILT_DATA_DIR}/loader_npy_c1430/kline_1430"
-        base = f"{root}/{key}"
-        parts = sorted(glob.glob(f"{base}/part_*.npy"))[-2:]
-        if not parts:
-            return None, None, None
-        mt = max(os.path.getmtime(p) for p in parts)
-        cached = self._c1430_cache.get(("k", key))
-        if cached is None or cached[0] != mt:
-            with open(f"{root}/columns.json", encoding="utf-8") as fh:
-                cols = json.load(fh)["cols"]
-            ti, ci, pi = cols.index("trade_date_idx"), cols.index("close"), cols.index("pctChg")
-            ts, cs, gs = [], [], []
-            for p in parts:
-                a = np.load(p, mmap_mode="r")
-                ts.append(np.asarray(a[:, ti], dtype=np.int64))
-                cs.append(np.asarray(a[:, ci], dtype=np.float64))
-                gs.append(np.asarray(a[:, pi], dtype=np.float64))
-            cached = (mt, np.concatenate(ts), np.concatenate(cs), np.concatenate(gs))
-            self._c1430_cache[("k", key)] = cached
-        return cached[1], cached[2], cached[3]
+        base = closes[i - days]
+        return float(closes[i] / base - 1.0) if base > 0 else None
 
     @staticmethod
     def _k1430_idx(tdis, date_key, fallback: bool = True):
@@ -384,12 +442,10 @@ class DataManager:
         return len(tdis) - 1 if fallback else None
 
     def get_day_change(self, code: str, date_key: str, c1430: bool = False) -> Optional[float]:
-        """当天涨幅：c1430=True 取 kline_1430 的 pctChg（14:30 口径）；否则 close[t]/close[t-1]−1。"""
-        if c1430:
-            tdis, _c, pcts = self._k1430_rows(code)
-            i = self._k1430_idx(tdis, date_key, fallback=False)
-            return pcts[i] / 100.0 if i is not None else None   # pctChg 列为百分数单位
-        return self.get_gain_over(code, date_key, days=1)
+        """当天涨幅：已完成日=日线终值，盘中日=14:30 快照（官方 pctChg，百分数 → 小数）。"""
+        tdis, _c, pcts = self._market_rows(code, date_key, c1430)
+        i = self._k1430_idx(tdis, date_key, fallback=False)
+        return float(pcts[i]) / 100.0 if i is not None else None
 
     def get_day_status_1430(self, code: str, date_key: str) -> int:
         """14:30 判板（updown_c1430 伪涨停键表）：1=涨停 / -1=跌停 / 0=否或无行。"""
@@ -476,6 +532,7 @@ class DataManager:
         self._limit_reason_store = None
         self._kpl_hit_store = None
         self._notrade_mtime = None
+        self.reload_recent()
         self._watchlist_store = None
         self._live_config = LiveConfigStore()
         self._store = LiveTradingStore()

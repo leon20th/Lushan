@@ -393,6 +393,21 @@ class LiveTradingStore:
         logger.info("live store updated: model=%s date=%s stocks=%d", model_key, dataset_latest_date, len(stock_records))
 
     # ── Clear ────────────────────────────────────────────────
+    def rename_model(self, old_key: str, new_key: str) -> bool:
+        """记录桶改名（旧无口径后缀桶 → 口径桶）：快照+流水+meta 整体搬移。
+
+        目标桶已存在则不动（新旧两套记录都保留）；返回是否发生搬迁。
+        """
+        if old_key == new_key or not self.has_model(old_key) or self.has_model(new_key):
+            return False
+        meta = self.model_meta(old_key)
+        self.update_model(new_key, str(meta.get("dataset_latest_date") or ""),
+                          self.full_records(old_key),
+                          seq_len=int(meta.get("seq_len") or 0), extra_meta=meta)
+        self.clear_model(old_key)
+        logger.info("live store renamed: %s -> %s", old_key, new_key)
+        return True
+
     def clear_model(self, model_key: str) -> bool:
         if model_key not in (self._meta.get("models") or {}):
             return False

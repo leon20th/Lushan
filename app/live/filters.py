@@ -18,7 +18,12 @@ class LiveFiltersMixin:
 		if self._stock_filter_code:
 			name = self.data.stock_code_to_name(self._stock_filter_code)
 			labels.append(f"股票: {self._stock_filter_code} {name or ''}")
-		active_filters = [self._col_labels[self._col_ids.index(col_id)] for col_id, state in self._col_filter_states.items() if state.get("enabled")]
+		active_filters = []
+		for col_id, state in self._col_filter_states.items():
+			if state.get("enabled"):
+				label = self._col_labels[self._col_ids.index(col_id)]
+				desc = self._filter_desc(col_id)
+				active_filters.append(f"{label} {desc}".strip())
 		if active_filters:
 			labels.append(f"列筛选: {', '.join(active_filters)}")
 		self._filter_status_var.set(" | ".join(labels) if labels else "")

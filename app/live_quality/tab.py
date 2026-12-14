@@ -22,18 +22,21 @@ class QualityTab(LiveTab):
 	"""实盘 tab 的质量分变体。模型来源固定=质量分系列，配置独立、无「全部/基线」切换。"""
 
 	def __init__(self, parent, app):
+		# 基类 __init__ 阶段配置还是实盘 tab 的 → 跳过旧桶迁移，等本 tab 配置就位再迁。
+		self._skip_migrate = True
 		super().__init__(parent, app)
 		# 独立配置（自己的文件/菜单/详细配置，与实盘 tab 不互串）
 		self.live_config = LiveConfigStore(QUALITY_CONFIG_FILE)
 		self._model_source = "全部"
+		self._skip_migrate = False
 		self._load_default_model()
 
 	def _build_ui(self):
 		super()._build_ui()
-		# 隐藏「全部/基线」来源切换与实盘模式切换：本 tab 只列质量分系列、固定连续实盘。
+		# 隐藏「全部/基线」来源行与实盘模式行：本 tab 只列质量分系列、固定连续实盘。
 		try:
-			self.source_seg.pack_forget()
-			self.btn_mode.pack_forget()
+			self._sel_row_source.pack_forget()
+			self._sel_row_mode.pack_forget()
 			self.btn_theme.pack_forget()
 		except Exception:
 			pass
@@ -67,9 +70,7 @@ class QualityTab(LiveTab):
 		all_series = sorted({key.partition(":")[0] for key in self._source_keys()})
 		open_live_config_dialog(self.app.root, self.live_config, all_series,
 								title="质量分详细配置",
-								on_saved=self._on_live_config_saved,
-								store=self.store,
-								current_series=self.series_var.get())
+								on_saved=self._on_live_config_saved)
 
 	def _refresh_stats_strip(self):
 		"""基类统计 + 质量分信息前缀（λ / 消融标记 / best epoch 的 val_nav·胜率·持有）。"""

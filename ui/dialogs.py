@@ -39,7 +39,8 @@ class _InlineOverlay:
     and ``protocol()`` as no-op shims.
     """
 
-    def __init__(self, root, title: str, width: int, height: int):
+    def __init__(self, root, title: str, width: int, height: int,
+                 dismiss_on_outside: bool = False):
         # 嵌套弹窗（父级本身是 _InlineOverlay，如 picker 开在主对话框上）→ 落到真正的 Tk 根窗口。
         if isinstance(root, _InlineOverlay):
             root = root.root
@@ -49,6 +50,9 @@ class _InlineOverlay:
         self._ret_bindings = []  # (widget, seq, func_id) for cleanup
         self._width = width
         self._height = height
+        self._dismiss_on_outside = dismiss_on_outside
+        self._outside_armed = False
+        self._outside_fid = None
 
         # ── Card (centred on screen) ─────────────────────────────────
         self.card = ctk.CTkFrame(
@@ -101,6 +105,31 @@ class _InlineOverlay:
 
         # ESC → dismiss
         self.bind("<Escape>", lambda e: self.destroy())
+
+        # 外部点击 → dismiss（仅显式启用的弹层；延迟 250ms 武装，避免
+        # “打开本次弹窗的那一下点击”立刻把它关掉）。
+        if dismiss_on_outside:
+            self.root.after_idle(self._bind_outside)
+
+    # ── 外部点击关闭 ──────────────────────────────────────────
+
+    def _bind_outside(self):
+        self._outside_fid = self.root.bind(
+            "<Button-1>", self._on_outside_click, add="+")
+        self.root.after(250, self._arm_outside)
+
+    def _arm_outside(self):
+        self._outside_armed = True
+
+    def _on_outside_click(self, event):
+        if not self._outside_armed:
+            return
+        w = self.root.winfo_containing(event.x_root, event.y_root)
+        while w is not None:
+            if w is self.card:
+                return
+            w = getattr(w, "master", None)
+        self.destroy()
 
     # ── public API ────────────────────────────────────────────────────
 
@@ -192,20 +221,28 @@ class _InlineOverlay:
             except Exception:
                 pass
         self._ret_bindings.clear()
+        if self._outside_fid:
+            try:
+                self.root.unbind("<Button-1>", self._outside_fid)
+            except Exception:
+                pass
+            self._outside_fid = None
 
 
 # ══════════════════════════════════════════════════════════════════════
 # Compatibility layer — same signatures as old Toplevel-based API
 # ══════════════════════════════════════════════════════════════════════
 
-def create_styled_dialog(root, title: str, width: int, height: int):
+def create_styled_dialog(root, title: str, width: int, height: int,
+                         dismiss_on_outside: bool = False):
     """Create an in-window overlay dialog.
 
     Returns ``(overlay, card_frame)`` where *overlay* supports
     ``wait_window()``, ``destroy()``, ``bind()``, and *card_frame* is a
     CTkFrame for building dialog content.
     """
-    ov = _InlineOverlay(root, title=title, width=width, height=height)
+    ov = _InlineOverlay(root, title=title, width=width, height=height,
+                        dismiss_on_outside=dismiss_on_outside)
     return ov, ov.body()
 
 
@@ -387,10 +424,14 @@ def ask_date(root, title: str, message: str, default: str = "",
 
 def ask_date_range(root, title: str, message: str,
                    default_start: str = "", default_end: str = "",
-                   ok_text: str = "确定") -> dict | None:
+                   ok_text: str = "确定", extra_body=None) -> dict | None:
     """Date range dialog with start/end fields.
 
-    Returns ``{"start_date": str, "end_date": str}`` or None on cancel.
+    extra_body: 可选 ``(body) -> collect`` 工厂——把附加控件打包进 body（日期行
+    下方），返回 collect() -> dict | None；「确定」时调用 collect 取附加字段并入
+    结果，collect 返回 None 表示校验失败（弹窗保持打开）。
+
+    Returns ``{"start_date": str, "end_date": str, **extra}`` or None on cancel.
     """
     h = 340
     ov = _InlineOverlay(root, title=title, width=620, height=h)
@@ -436,14 +477,20 @@ def ask_date_range(root, title: str, message: str,
     )
     hint.pack(fill=tk.X, padx=2, pady=(0, 6))
 
+    collect_extra = extra_body(body) if extra_body else None
+
     btn_row = ctk.CTkFrame(body, fg_color="transparent")
     btn_row.pack(fill=tk.X, pady=(10, 0))
 
     def _confirm():
         s = start_entry.get().strip()
         e = end_entry.get().strip()
-        if s and e:
-            ov.dismiss({"start_date": s, "end_date": e})
+        if not (s and e):
+            return
+        extra = collect_extra() if collect_extra else {}
+        if extra is None:
+            return   # 附加区校验失败，弹窗保持打开（由 collect 自行提示）
+        ov.dismiss({"start_date": s, "end_date": e, **extra})
 
     make_ghost_button(btn_row, "取消",
                       lambda: ov.dismiss(None),

@@ -68,6 +68,12 @@ VALID_MODES = ("perstock", "portfolio")
 LIVE_MODE_CONT = "连续实盘"
 LIVE_MODE_FLAT = "空仓模式"
 LIVE_MODES = (LIVE_MODE_CONT, LIVE_MODE_FLAT)
+
+# 概率展示口径：原始 = 模型 softmax 原值；可操作 = 按仓位态归一到本态可执行动作
+# （空仓→π买/π观；持仓→π卖/π持）。只做仓位态归一，不做涨跌停 mask。
+PROB_MODE_RAW = "原始概率"
+PROB_MODE_COND = "可操作概率"
+PROB_MODES = (PROB_MODE_RAW, PROB_MODE_COND)
 _PROFILE_KEYS = ("mode", "n_slots", "fee_buy_bps", "fee_sell_bps", "sizing_mode",
                  "age_gate")
 
@@ -77,6 +83,29 @@ def default_profile(series: str) -> dict:
     base = dict(DEFAULT_PROFILE)
     base.update(BUILTIN_PROFILES.get(str(series).partition(":")[0], {}))
     return base
+
+
+def profile_tag(profile: dict) -> str:
+    """实盘口径指纹（记录桶后缀）：同口径同桶、异口径异桶，多口径记录互不覆盖。
+
+    数值先归一（n_slots 8 与 8.0 同指纹），再取 sha1 前 8 位——键入 store 的
+    model_key（形如 series:best::flat::p1a2b3c4），切回旧口径即可见旧记录。
+    """
+    import hashlib
+
+    keys = ("mode", "n_slots", "fee_buy_bps", "fee_sell_bps", "sizing_mode", "age_gate")
+    p = {}
+    for k in keys:
+        if k not in profile:
+            continue
+        v = profile[k]
+        if k in ("mode", "sizing_mode"):
+            p[k] = str(v)
+        elif k in ("n_slots", "age_gate"):
+            p[k] = int(v)
+        else:
+            p[k] = round(float(v), 6)
+    return hashlib.sha1(repr(sorted(p.items())).encode("utf-8")).hexdigest()[:8]
 
 
 _PARAMS_CACHE: Dict[tuple, dict] = {}
@@ -115,6 +144,22 @@ def _load_ckpt_params(model_dir: Path) -> Optional[dict]:
     return None
 
 
+def _model_dir_for(short: str) -> Optional[Path]:
+    """系列短名 → 模型目录：扫描目录（/data models）→ 基线档案（冻结副本）。
+
+    注册表（resolve_ppo_spec）只认白名单版本，扫描目录里的新实验臂取不到 ⇒ 这里
+    按目录名直查，保证「默认口径 = 模型训练配置」对所有臂成立。
+    """
+    try:
+        from PPOFramework.kline_model.predict_registry import _BASELINE_DIR, _MODELS_DIR
+    except Exception:
+        return None
+    for d in (Path(_MODELS_DIR) / short, Path(_BASELINE_DIR) / short):
+        if d.is_dir():
+            return d
+    return None
+
+
 def training_profile(series: str) -> Optional[dict]:
     """系列模型配方 → 实盘口径；模型缺失/无配方时返回 None。
 
@@ -125,6 +170,7 @@ def training_profile(series: str) -> Optional[dict]:
     费用取 params 的 fee_buy_bps/fee_sell_bps（缺省 0）；sizing_mode 原样带出。
     """
     short = str(series).partition(":")[0]
+    params = None
     try:
         from PPOFramework.kline_model.predict_registry import resolve_ppo_spec
 
@@ -133,7 +179,11 @@ def training_profile(series: str) -> Optional[dict]:
             params = _load_ckpt_params(
                 Path(resolve_ppo_spec(f"{short}:best", source="baseline")["model_dir"]))
     except Exception:
-        return None
+        params = None
+    if not params:
+        # 注册表只认白名单版本；扫描目录里的新实验臂直接按目录名读（否则静默回落 0 费）。
+        d = _model_dir_for(short)
+        params = _load_ckpt_params(d) if d else None
     if not params:
         return None
     # 与 runner.py 同一解析：逗号分隔名额列表，首个 N 生效；格式非法直接抛，不静默降级。
@@ -234,6 +284,15 @@ class LiveConfigStore:
     def set_last_live_mode(self, mode: str):
         """记住实盘模式。不落盘，调用方 save()。"""
         self.data["last_live_mode"] = mode
+
+    def last_prob_mode(self) -> str:
+        """实盘页最近一次的概率展示口径（原始 / 可操作）。"""
+        raw = str(self.data.get("last_prob_mode") or "")
+        return raw if raw in PROB_MODES else PROB_MODE_RAW
+
+    def set_last_prob_mode(self, mode: str):
+        """记住概率展示口径。不落盘，调用方 save()。"""
+        self.data["last_prob_mode"] = mode
 
     # ---- 实盘口径 ----
     def profile(self, series: str) -> dict:

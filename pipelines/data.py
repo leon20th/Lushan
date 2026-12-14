@@ -118,11 +118,50 @@ def build_round_loader(code: str, config: KlineDataConfig, begin_date: Optional[
 def load_stock_kline(code: str, seq_len: int, last_date: str, c1430: bool = False):
     """详情页单股 K 线（最近 seq_len 根；None 表示无数据）。
 
-    c1430=True 改读 kline_1430 页（14:30 口径，涨跌停标记=14:30 判板），
-    与 c1430 实盘的决策特征同源同口径。"""
-    if c1430:
-        return load_stock_kline_1430(code, seq_len=seq_len, last_date=last_date)
-    return _load_single_stock_kline(code, seq_len=seq_len, last_date=last_date)
+    c1430=True：历史行一律日线终值（日线店已含盘中今日行——update_c1430 同步写
+    kline/kline_1430 两店），仅「未收盘今日」的涨跌停标记改用 14:30 判板
+    （updown_c1430）。不混用 1430 历史快照（2026-12-14 修正：顺灏股份 12-11
+    曾显示 -1.61% 的 14:30 值，应为终值 -2.77%）。"""
+    df = _load_single_stock_kline(code, seq_len=seq_len, last_date=last_date)
+    if not c1430 or df is None or getattr(df, "empty", False):
+        return df
+    return _patch_intraday_marks(str(code), df)
+
+
+def _patch_intraday_marks(code: str, df):
+    """未收盘行（date > 夜间链 latest_date）的涨跌停标记 → updown_c1430（14:30 判板）。"""
+    import numpy as np
+    import pandas as pd
+    from AshareData.paths import BUILT_DATA_DIR
+    from AshareData.utils.exchanges_utils.a_open import get_trade_date_idx
+    from AshareData.utils.exchanges_utils.stock_utils import get_code_idx
+    latest = str(get_dataset_meta().get("latest_date", ""))
+    if not latest:
+        return df
+    mask = (df["date"] > pd.Timestamp(latest)).to_numpy()
+    if not mask.any():
+        return df
+    try:
+        ci = int(get_code_idx(code))
+    except Exception:
+        return df
+    d = f"{BUILT_DATA_DIR}/loader_npy_c1430/updown_c1430"
+    if ci < 0 or not os.path.exists(f"{d}/keys.npy"):
+        return df
+    keys, vals = np.load(f"{d}/keys.npy"), np.load(f"{d}/vals.npy")
+    up, dn = df["is_uplimit"].to_numpy(float), df["is_downlimit"].to_numpy(float)
+    for i in np.nonzero(mask)[0]:
+        t = get_trade_date_idx(df["date"].iloc[i].strftime("%Y%m%d"))
+        if t <= 0:
+            continue
+        k = t * 100000 + ci
+        p = int(np.searchsorted(keys, k))
+        st = int(vals[p][0]) if (p < len(keys) and int(keys[p]) == k) else 0
+        up[i] = 1.0 if st == 1 else 0.0
+        dn[i] = 1.0 if st == -1 else 0.0
+    df = df.copy()
+    df["is_uplimit"], df["is_downlimit"] = up, dn
+    return df
 
 
 def load_stock_kline_1430(code: str, seq_len: int = 60, last_date: str = None):

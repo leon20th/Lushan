@@ -9,7 +9,8 @@ from tkinter import BOTH, LEFT, RIGHT, TOP, X, StringVar
 import customtkinter as ctk
 from typing import Any, Dict, Optional
 
-from Lushan.data.live_config import LIVE_MODE_CONT, LIVE_MODE_FLAT
+from Lushan.data.live_config import (
+	LIVE_MODE_CONT, LIVE_MODE_FLAT, PROB_MODE_COND, PROB_MODE_RAW, profile_tag)
 from Lushan.data.manager import DataManager
 from Lushan.ui.theme import CTkColors, FONT_FAMILY
 from Lushan.ui.helpers import make_hpaned
@@ -68,9 +69,14 @@ class LiveTab(LiveSidebarMixin, LiveTableMixin, LiveFiltersMixin, LiveTableMenuM
 		self._model_source: str = self.live_config.last_source() if self.live_config is not None else "全部"
 		# 实盘模式：「连续实盘」=账户跨日连续（默认）/「空仓模式」=每天空仓起始、收益不计。
 		self._live_mode: str = self.live_config.last_live_mode() if self.live_config is not None else LIVE_MODE_CONT
+		# 概率展示口径：「原始概率」（默认）⇄「可操作概率」（空仓→买/观归一、持仓→卖/持归一）。
+		self._prob_mode: str = self.live_config.last_prob_mode() if self.live_config is not None else PROB_MODE_RAW
 		self._menu_popup: Optional[ctk.CTkFrame] = None   # 工具栏「菜单」窗口内浮层
 		self._menu_click_bind: Optional[str] = None
 		self._menu_esc_bind: Optional[str] = None
+		self._select_panel: Optional[ctk.CTkFrame] = None  # 「选择模型」浮层选项卡
+		self._select_open = False                          # 浮层当前是否展开
+		self._select_bound = False                         # 全局点击/Esc 绑定只挂一次
 		self._build_ui()
 		# Task runner（菜单化工具栏后无按钮锚点；进度走状态栏 + 终端面板）。
 		self._market_runner = TaskRunner(
@@ -84,74 +90,19 @@ class LiveTab(LiveSidebarMixin, LiveTableMixin, LiveFiltersMixin, LiveTableMenuM
 
 	def _build_ui(self):
 		self._close_toolbar_menu()
+		self._close_select_panel()
 		toolbar = ctk.CTkFrame(self.parent, fg_color=CTkColors.TOPBAR_BG, height=52)
 		toolbar.pack(side=TOP, fill=X, pady=(8, 6))
 		toolbar.pack_propagate(False)
 
-		# 实盘模式单按钮循环切换（连续实盘 ⇄ 空仓模式）：点击即切模式换 store 桶重载展示；
-		# 空仓模式用主色高亮提醒非默认状态（每天空仓起始，收益/净值不计）。
-		self.btn_mode = ctk.CTkButton(
-			toolbar, text=self._live_mode, width=84, height=30, corner_radius=8,
+		# 「选择模型」单按钮：模型来源（全部/基线）· 实盘模式（连续实盘⇄空仓）· 系列 · 版本
+		# 四项选择合并进一个按钮的浮层选项卡（原「连续实盘」按钮位置）。
+		self.btn_select = ctk.CTkButton(
+			toolbar, text="选择模型", width=88, height=30, corner_radius=8,
 			border_width=0, font=(FONT_FAMILY, 11, "bold"),
-			command=self._on_mode_toggled)
-		self.btn_mode.pack(side=LEFT, padx=(16, 6))
-		self._sync_mode_button()
-
-		# 模型来源切换：「全部」= models/ 扫描目录 ·「基线」= baseline_models 档案。
-		# 用两枚独立胶囊而非 CTkSegmentedButton：后者用 fg_color 填段间圆角，默认值是
-		# 灰色 → 两段接缝处露出深灰三角缺口（很丑），且底边多一条灰线。
-		self.source_seg = ctk.CTkFrame(toolbar, fg_color=CTkColors.TOPBAR_BG)
-		self.source_seg.pack(side=LEFT, padx=(16, 6))
-		self._source_btns: Dict[str, ctk.CTkButton] = {}
-		for _name in ("全部", "基线"):
-			_btn = ctk.CTkButton(
-				self.source_seg, text=_name, width=56, height=30, corner_radius=8,
-				border_width=0, font=(FONT_FAMILY, 11, "bold"),
-				command=lambda v=_name: self._on_source_changed(v))
-			_btn.pack(side=LEFT, padx=(0, 6))
-			self._source_btns[_name] = _btn
-		self._sync_source_buttons()
-
-		ctk.CTkLabel(
-			toolbar, text="系列", fg_color=CTkColors.TOPBAR_BG,
-			text_color=CTkColors.MUTED, font=(FONT_FAMILY, 11)).pack(side=LEFT, padx=(16, 6))
-
-		# CTkComboBox 不触发 <<ComboboxSelected>>，统一走 command=。
-		self.series_var = StringVar(value="")
-		self.series_combo = ctk.CTkComboBox(
-			toolbar, variable=self.series_var,
-			state="readonly",
-			font=(FONT_FAMILY, 12, "bold"), width=110, height=30,
-			corner_radius=8, border_width=0,
-			fg_color=CTkColors.CARD_ALT_BG, border_color=CTkColors.CARD_ALT_BG,
-			button_color=CTkColors.CARD_ALT_BG, button_hover_color=CTkColors.BORDER_SOFT,
-			text_color=CTkColors.TEXT,
-			dropdown_fg_color=CTkColors.CARD_BG,
-			dropdown_hover_color=CTkColors.CARD_ALT_BG,
-			dropdown_text_color=CTkColors.TEXT,
-			dropdown_font=(FONT_FAMILY, 12),
-			command=self._on_series_selected)
-		self.series_combo.pack(side=LEFT)
-
-		ctk.CTkLabel(
-			toolbar, text="版本", fg_color=CTkColors.TOPBAR_BG,
-			text_color=CTkColors.MUTED, font=(FONT_FAMILY, 11)).pack(side=LEFT, padx=(10, 6))
-
-		self.version_var = StringVar(value="")
-		self.version_combo = ctk.CTkComboBox(
-			toolbar, variable=self.version_var,
-			state="readonly",
-			font=(FONT_FAMILY, 12, "bold"), width=90, height=30,
-			corner_radius=8, border_width=0,
-			fg_color=CTkColors.CARD_ALT_BG, border_color=CTkColors.CARD_ALT_BG,
-			button_color=CTkColors.CARD_ALT_BG, button_hover_color=CTkColors.BORDER_SOFT,
-			text_color=CTkColors.TEXT,
-			dropdown_fg_color=CTkColors.CARD_BG,
-			dropdown_hover_color=CTkColors.CARD_ALT_BG,
-			dropdown_text_color=CTkColors.TEXT,
-			dropdown_font=(FONT_FAMILY, 12),
-			command=self._on_version_selected)
-		self.version_combo.pack(side=LEFT)
+			command=self._toggle_select_panel)
+		self.btn_select.pack(side=LEFT, padx=(16, 6))
+		self._build_select_panel()
 
 		# Stock filter button.
 		self.btn_filter = ctk.CTkButton(
@@ -161,6 +112,13 @@ class LiveTab(LiveSidebarMixin, LiveTableMixin, LiveFiltersMixin, LiveTableMenuM
 			font=(FONT_FAMILY, 11, "bold"), height=32,
 			corner_radius=8, cursor="hand2", command=self._open_stock_filter)
 		self.btn_filter.pack(side=LEFT, padx=(16, 0))
+
+		# 当前模型名（series:version）：紧跟筛选按钮，切模型/刷新后同步。
+		self._model_name_var = StringVar(value="")
+		ctk.CTkLabel(
+			toolbar, textvariable=self._model_name_var,
+			fg_color=CTkColors.TOPBAR_BG, text_color=CTkColors.MUTED,
+			font=(FONT_FAMILY, 11)).pack(side=LEFT, padx=(8, 0))
 
 		self._filter_status_var = StringVar(value="")
 		ctk.CTkLabel(
@@ -174,7 +132,7 @@ class LiveTab(LiveSidebarMixin, LiveTableMixin, LiveFiltersMixin, LiveTableMenuM
 			fg_color=CTkColors.TOPBAR_BG, text_color=CTkColors.MUTED,
 			font=(FONT_FAMILY, 11)).pack(side=LEFT, padx=(16, 0))
 
-		# 右侧单菜单按钮：更新实盘 / 更新行情数据 / 刷新 / 详细配置 / 清空实盘记录。
+		# 右侧单菜单按钮：刷新 / 更新实盘 / 更新行情数据 / 选择其他模型 / 清空实盘记录。
 		self.btn_menu = ctk.CTkButton(
 			toolbar, text="菜单 ▾",
 			fg_color=CTkColors.CARD_ALT_BG, text_color=CTkColors.TEXT,
@@ -217,10 +175,11 @@ class LiveTab(LiveSidebarMixin, LiveTableMixin, LiveFiltersMixin, LiveTableMenuM
 		self._build_terminal_panel()
 
 		# 题材池子页面（融合进实盘页）：默认隐藏，点顶部「题材池」按钮切换。
+		# 懒建（2026-12-13）：首次切到题材池才构建 ThemePoolTab——它的构造 + 后台
+		# 基础数据加载/画图会拖慢启动，且启动后主线程还要替隐藏页收尾（折返卡顿）。
 		self._subview = "table"
 		self._theme_container = ctk.CTkFrame(self.parent, fg_color=CTkColors.SHELL_BG)
-		from Lushan.app.theme_pool.tab import ThemePoolTab
-		self._theme_view = ThemePoolTab(self._theme_container, self.app)
+		self._theme_view = None
 
 	def set_subview(self, name: str):
 		"""实盘页子页面切换：table=股票列表 / theme=题材池（自动跟随本页模型设置）。"""
@@ -238,6 +197,9 @@ class LiveTab(LiveSidebarMixin, LiveTableMixin, LiveFiltersMixin, LiveTableMenuM
 			if self._term_visible:
 				self._term_frame.pack_forget()
 			self._theme_container.pack(fill=BOTH, expand=True)
+			if self._theme_view is None:
+				from Lushan.app.theme_pool.tab import ThemePoolTab
+				self._theme_view = ThemePoolTab(self._theme_container, self.app)
 			self._theme_view.on_model_changed()
 		else:
 			self._theme_container.pack_forget()
@@ -259,6 +221,7 @@ class LiveTab(LiveSidebarMixin, LiveTableMixin, LiveFiltersMixin, LiveTableMenuM
 			self._close_toolbar_menu()
 			return
 
+		self._close_select_panel()   # 两浮层互斥
 		pop = ctk.CTkFrame(self.parent, fg_color=CTkColors.CARD_BG, corner_radius=8,
 						   border_width=1, border_color=CTkColors.BORDER, width=150)
 		for label, command in self._toolbar_menu_items():
@@ -296,13 +259,12 @@ class LiveTab(LiveSidebarMixin, LiveTableMixin, LiveFiltersMixin, LiveTableMenuM
 	def _toolbar_menu_items(self) -> list:
 		"""菜单项（None=分隔线）；运行中对应项变成「终止…」。"""
 		return [
+			("刷新", self._on_refresh_clicked),
 			("终止更新实盘" if self._prediction_running else "更新实盘",
 			 self._on_update_clicked),
 			("终止行情更新" if self._market_runner.running else "更新行情数据",
 			 self._on_update_market_data_clicked),
-			("刷新", self._on_refresh_clicked),
-			(None, None),
-			("详细配置", self._open_live_config),
+			("选择其他模型", self._open_live_config),
 			(None, None),
 			("清空实盘记录", self._on_clear_records_clicked),
 		]
@@ -339,8 +301,146 @@ class LiveTab(LiveSidebarMixin, LiveTableMixin, LiveFiltersMixin, LiveTableMenuM
 				pass
 			self._menu_esc_bind = None
 
+	def _build_select_panel(self):
+		"""「选择模型」浮层选项卡内容：来源（全部/基线）· 实盘模式（连续实盘⇄空仓）· 系列 · 版本。
+		控件常驻构建（显隐只走 place/place_forget），_refresh_model_list 等随时可刷新。"""
+		pop = ctk.CTkFrame(self.parent, fg_color=CTkColors.CARD_BG, corner_radius=8,
+						   border_width=1, border_color=CTkColors.BORDER)
+
+		def _row(title):
+			row = ctk.CTkFrame(pop, fg_color=CTkColors.CARD_BG)
+			row.pack(fill=X, padx=18, pady=(14, 0))
+			ctk.CTkLabel(row, text=title, width=52, anchor="w",
+						 fg_color=CTkColors.CARD_BG, text_color=CTkColors.MUTED,
+						 font=(FONT_FAMILY, 13)).pack(side=LEFT)
+			return row
+
+		# 模型来源：「全部」= models/ 扫描目录 ·「基线」= baseline_models 档案。
+		# 用两枚独立胶囊而非 CTkSegmentedButton：后者用 fg_color 填段间圆角，默认值是
+		# 灰色 → 两段接缝处露出深灰三角缺口（很丑），且底边多一条灰线。
+		self._sel_row_source = _row("来源")
+		self.source_seg = ctk.CTkFrame(self._sel_row_source, fg_color=CTkColors.CARD_BG)
+		self.source_seg.pack(side=LEFT)
+		self._source_btns: Dict[str, ctk.CTkButton] = {}
+		for _name in ("全部", "基线"):
+			_btn = ctk.CTkButton(
+				self.source_seg, text=_name, width=88, height=34, corner_radius=8,
+				border_width=0, font=(FONT_FAMILY, 13, "bold"),
+				command=lambda v=_name: self._on_source_changed(v))
+			_btn.pack(side=LEFT, padx=(0, 8))
+			self._source_btns[_name] = _btn
+		self._sync_source_buttons()
+
+		# 实盘模式：单按钮循环切换（连续实盘 ⇄ 空仓模式）：点击即切模式换 store 桶重载展示；
+		# 空仓模式用主色高亮提醒非默认状态（每天空仓起始，收益/净值不计）。
+		self._sel_row_mode = _row("模式")
+		self.btn_mode = ctk.CTkButton(
+			self._sel_row_mode, text=self._live_mode, width=128, height=34, corner_radius=8,
+			border_width=0, font=(FONT_FAMILY, 13, "bold"),
+			command=self._on_mode_toggled)
+		self.btn_mode.pack(side=LEFT)
+		self._sync_mode_button()
+
+		# 概率口径：单按钮切换「原始概率 ⇄ 可操作概率」——空仓→π买/π观归一、
+		# 持仓→π卖/π持归一；只做仓位态归一，不做涨跌停 mask。
+		self._sel_row_prob = _row("概率")
+		self.btn_prob = ctk.CTkButton(
+			self._sel_row_prob, text=self._prob_mode, width=128, height=34, corner_radius=8,
+			border_width=0, font=(FONT_FAMILY, 13, "bold"),
+			command=self._on_prob_mode_toggled)
+		self.btn_prob.pack(side=LEFT)
+		self._sync_prob_button()
+
+		# 系列 / 版本：CTkComboBox 不触发 <<ComboboxSelected>>，统一走 command=。
+		self.series_var = StringVar(value="")
+		self.series_combo = ctk.CTkComboBox(
+			_row("系列"), variable=self.series_var,
+			state="readonly",
+			font=(FONT_FAMILY, 14, "bold"), width=380, height=34,
+			corner_radius=8, border_width=0,
+			fg_color=CTkColors.CARD_ALT_BG, border_color=CTkColors.CARD_ALT_BG,
+			button_color=CTkColors.CARD_ALT_BG, button_hover_color=CTkColors.BORDER_SOFT,
+			text_color=CTkColors.TEXT,
+			dropdown_fg_color=CTkColors.CARD_BG,
+			dropdown_hover_color=CTkColors.CARD_ALT_BG,
+			dropdown_text_color=CTkColors.TEXT,
+			dropdown_font=(FONT_FAMILY, 14),
+			command=self._on_series_selected)
+		self.series_combo.pack(side=LEFT)
+
+		self.version_var = StringVar(value="")
+		self.version_combo = ctk.CTkComboBox(
+			_row("版本"), variable=self.version_var,
+			state="readonly",
+			font=(FONT_FAMILY, 14, "bold"), width=180, height=34,
+			corner_radius=8, border_width=0,
+			fg_color=CTkColors.CARD_ALT_BG, border_color=CTkColors.CARD_ALT_BG,
+			button_color=CTkColors.CARD_ALT_BG, button_hover_color=CTkColors.BORDER_SOFT,
+			text_color=CTkColors.TEXT,
+			dropdown_fg_color=CTkColors.CARD_BG,
+			dropdown_hover_color=CTkColors.CARD_ALT_BG,
+			dropdown_text_color=CTkColors.TEXT,
+			dropdown_font=(FONT_FAMILY, 14),
+			command=self._on_version_selected)
+		self.version_combo.pack(side=LEFT)
+
+		ctk.CTkFrame(pop, fg_color=CTkColors.CARD_BG, height=12).pack(fill=X, padx=10, pady=(0, 2))
+		# 注意：该 spacer 不能贴边——不透明子控件盖在最底端会遮住画布上画的
+		# 下边框线与底部圆角（2026-12-13 用户截图实测：下边框 0px、左右竖线缺底部 15px）。
+		# padx=10 让开圆角（8）+边框（1），pady=(0,2) 让开下边框线，颜色与面板同色故无缝。
+		self._select_panel = pop
+		self._select_open = False
+		# 全局点击/Esc 只绑一次（add="+" 重复绑定会叠加），由 _select_open 短路。
+		if not self._select_bound:
+			self.app.root.bind_all("<Button-1>", self._on_select_global_click, add="+")
+			self.app.root.bind_all("<Escape>", self._on_select_global_escape, add="+")
+			self._select_bound = True
+
+	def _toggle_select_panel(self):
+		"""「选择模型」浮层开合：贴按钮下方展开，点外部 / Esc / 再点按钮收起。"""
+		if self._select_open:
+			self._close_select_panel()
+			return
+		self._close_toolbar_menu()   # 两浮层互斥
+		pop = self._select_panel
+		pop.update_idletasks()
+		width = max(480, pop.winfo_reqwidth())
+		height = pop.winfo_reqheight()
+		x = self.btn_select.winfo_rootx() - self.parent.winfo_rootx()
+		y = (self.btn_select.winfo_rooty() - self.parent.winfo_rooty()
+			 + self.btn_select.winfo_height() + 4)
+		x = max(0, min(x, max(0, self.parent.winfo_width() - width)))
+		y = max(0, min(y, max(0, self.parent.winfo_height() - height)))
+		pop.place(x=x, y=y)
+		pop.lift()
+		self._select_open = True
+
+	def _close_select_panel(self):
+		self._select_open = False
+		if self._select_panel is not None:
+			try:
+				self._select_panel.place_forget()
+			except Exception:
+				pass
+
+	def _on_select_global_click(self, event):
+		"""点浮层外收起「选择模型」浮层（未展开时立即返回，零开销）。"""
+		if not self._select_open:
+			return
+		w = getattr(event, "widget", None)
+		while w is not None:
+			if w is self._select_panel or w is self.btn_select:
+				return   # 点浮层内（含组合框下拉）或按钮 → 不收起
+			w = getattr(w, "master", None)
+		self._close_select_panel()
+
+	def _on_select_global_escape(self, _event):
+		if self._select_open:
+			self._close_select_panel()
+
 	def _load_default_model(self, restore_page: bool = False):
 		self._refresh_model_list()
+		self._migrate_legacy_buckets()
 		self._populate_treeview(restore_page=restore_page)
 		self._refresh_stats_strip()
 		# 题材池子页面自动跟随实盘模型/设置。
@@ -392,6 +492,16 @@ class LiveTab(LiveSidebarMixin, LiveTableMixin, LiveFiltersMixin, LiveTableMenuM
 			else:
 				self.version_var.set("best" if "best" in versions else versions[0])
 		self._current_model_key = self._selected_model_key()
+		self._sync_model_name()
+
+	def _sync_model_name(self):
+		"""工具栏显示当前模型名（series:version）；过长中间省略保尾部版本号。"""
+		if not hasattr(self, "_model_name_var"):
+			return
+		key = str(self._current_model_key or "")
+		if len(key) > 64:
+			key = f"{key[:40]}…{key[-20:]}"
+		self._model_name_var.set(key)
 
 	def _source_keys(self) -> list[str]:
 		"""当前来源 tab 的完整模型 key 列表（与档案同键合并，两 tab 名称一致不重复）。"""
@@ -442,10 +552,46 @@ class LiveTab(LiveSidebarMixin, LiveTableMixin, LiveFiltersMixin, LiveTableMenuM
 			hover_color=CTkColors.BTN_PRIMARY_HOVER if flat else CTkColors.CARD_BG,
 			text_color=CTkColors.BTN_PRIMARY_TEXT if flat else CTkColors.TEXT)
 
+	def _on_prob_mode_toggled(self):
+		"""切换概率展示口径（原始 ⇄ 可操作）：只改展示，重灌当前表（保留页码/选中）。"""
+		self._prob_mode = (PROB_MODE_COND if self._prob_mode == PROB_MODE_RAW
+						   else PROB_MODE_RAW)
+		if self.live_config is not None:
+			self.live_config.set_last_prob_mode(self._prob_mode)
+			self.live_config.save()
+		self._sync_prob_button()
+		self._save_table_view_state()
+		self._populate_treeview(restore_page=True)
+
+	def _sync_prob_button(self):
+		"""概率按钮：文本=当前口径；可操作模式高亮主色（非默认）。"""
+		cond = self._prob_mode == PROB_MODE_COND
+		self.btn_prob.configure(
+			text=self._prob_mode,
+			fg_color=CTkColors.BTN_PRIMARY_BG if cond else CTkColors.CARD_ALT_BG,
+			hover_color=CTkColors.BTN_PRIMARY_HOVER if cond else CTkColors.CARD_BG,
+			text_color=CTkColors.BTN_PRIMARY_TEXT if cond else CTkColors.TEXT)
+
 	def _record_key(self, model_key: str = None) -> str:
-		"""当前模式的 store 桶键：空仓模式独立桶（::flat），与连续实盘互不覆盖。"""
+		"""当前模式/口径的 store 桶键：空仓模式独立桶（::flat）、口径独立桶（::p指纹），
+		模式与口径各自的记录互不覆盖（换口径不清空，切回旧口径仍见旧记录）。"""
 		key = model_key or self._current_model_key or self.app.machine.model_key or ""
-		return f"{key}::flat" if self._live_mode == LIVE_MODE_FLAT else key
+		if self._live_mode == LIVE_MODE_FLAT:
+			key = f"{key}::flat"
+		if key:
+			key = f"{key}::p{profile_tag(self.live_config.profile(key))}"
+		return key
+
+	def _migrate_legacy_buckets(self):
+		"""旧无口径后缀的记录桶 → 当前口径桶（一次性改名，记录全保留、不清空）。"""
+		if getattr(self, "_skip_migrate", False):
+			return   # 配置尚未定型（如质量分 tab 的 super().__init__ 阶段）不迁移
+		key = self._current_model_key or self.app.machine.model_key or ""
+		if not key:
+			return
+		tag = profile_tag(self.live_config.profile(key))
+		for suffix in ("", "::flat"):
+			self.store.rename_model(f"{key}{suffix}", f"{key}{suffix}::p{tag}")
 
 	def _persist_model_selection(self):
 		"""记住当前系列:版本（落盘）；下次刷新/重开默认恢复。"""
@@ -469,6 +615,7 @@ class LiveTab(LiveSidebarMixin, LiveTableMixin, LiveFiltersMixin, LiveTableMenuM
 
 	def _on_model_changed(self):
 		self._current_model_key = self._selected_model_key()
+		self._migrate_legacy_buckets()
 		self._persist_model_selection()
 		self._populate_treeview()
 		self._refresh_stats_strip()
@@ -517,16 +664,14 @@ class LiveTab(LiveSidebarMixin, LiveTableMixin, LiveFiltersMixin, LiveTableMenuM
 		)
 
 	def _open_live_config(self):
-		"""打开「详细配置」：更多可选模型 + 每系列实盘口径。"""
+		"""打开「选择其他模型」：更多可选模型（单列可滚动 + 搜索）。"""
 		from Lushan.app.live.config_dialog import (
 			open_live_config_dialog)
 		all_series = sorted({key.partition(":")[0] for key in available_machine_model_keys()})
 		baseline_series = sorted({key.partition(":")[0] for key in available_machine_baseline_keys()})
 		open_live_config_dialog(self.app.root, self.live_config, all_series,
 								baseline_series=baseline_series,
-								on_saved=self._on_live_config_saved,
-								store=self.store,
-								current_series=self.series_var.get())
+								on_saved=self._on_live_config_saved)
 
 	def _on_live_config_saved(self):
 		self._refresh_model_list()

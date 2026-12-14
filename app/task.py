@@ -36,7 +36,9 @@ class KlineBootCampApp:
 
 		self.training_tab = None
 		self.live_tab = None
+		self.quality_tab = None
 		self._training_tab_loaded = False
+		self._quality_tab_loaded = False
 
 		# Theme toggle button (CTk — auto-adapts to current mode)
 		initial_mode = ctk.get_appearance_mode().lower()
@@ -104,6 +106,10 @@ class KlineBootCampApp:
 					pass
 
 		def _step1():
+			# jieba/拼音索引：冷启动立即后台并行加载（2026-12-14 用户令：不能等首次
+			# 输入才建，也不能推迟到启动完成后；jieba.initialize ~0.5s + 索引构建在
+			# 后台线程跑，与后续初始化/建界面重叠）。
+			self._start_pinyin_preload()
 			_paint(0.10, "正在初始化服务...")
 			self.root.after(30, _step2)
 
@@ -114,22 +120,109 @@ class KlineBootCampApp:
 
 		def _step3():
 			_guard(self._init_data)
-			_paint(0.55, "正在构建界面...")
-			self.root.after(30, _step4)
+			# 实盘首屏行后台预构建（纯数据、无 Tk）：与后续建界面并行，
+			# 实盘 tab 构建时直接命中行缓存（把「实盘页信息」放进启动期加载）。
+			self._start_live_rows_prefetch()
+			_paint(0.50, "正在构建界面...")
+			self.root.after(20, _step4)
 
+		# 分阶段建界面（2026-12-13）：原来 _build_ui 一次阻塞 ~10s，启动画面
+		# 完全不重绘（WSLg 下表现为白屏/卡死）；拆成 骨架 → 训练页 → 实盘页
+		# 三段，段间让出事件循环给启动画面重绘；质量分页改为首次切换时懒建。
 		def _step4():
-			_guard(self._build_ui)
-			_paint(0.80, "正在预加载实盘...")
-			self.root.after(30, _step5)
+			_guard(self._build_ui)                 # 骨架：tab 栏 + 内容容器
+			_paint(0.65, "正在加载训练页...")
+			self.root.after(20, _step4b)
+
+		def _step4b():
+			_guard(self._build_training_tab)       # 轻（~0.3s）
+			_paint(0.72, "正在加载实盘页（模型与股票列表）...")
+			self.root.after(20, _step4c)
+
+		def _step4c():
+			_guard(self._build_live_tab)           # 重（~5s）：模型列表 + 全市场行
+			_paint(0.97, "正在完成启动...")
+			self.root.after(20, _step5)
 
 		def _step5():
 			_paint(1.0, "准备就绪")
-			self.root.after(400, _done)
+			self.root.after(250, _done)
 
 		def _done():
 			overlay.destroy()
+			# 启动画面已撤：立即放行拼音/jieba 预载（冷启动时就已挂起线程，
+			# 不抢启动期 GIL，也不等首次输入）。
+			try:
+				from Lushan.ui.pinyin_entry import release_preload
+				release_preload()
+			except Exception:
+				pass
 
 		self.root.after(100, _step1)
+
+	def _start_pinyin_preload(self):
+		"""冷启动即后台预热拼音/jieba 索引（线程内做；失败不影响使用——首次输入会自建）。"""
+		try:
+			from Lushan.ui.pinyin_entry import start_preload_thread
+			start_preload_thread()
+		except Exception:
+			pass
+
+	def _start_live_rows_prefetch(self):
+		"""启动画面期间后台预构建实盘首屏行（纯数据，不碰 Tk）。
+
+		与 LiveTab._refresh_model_list/_record_key 同口径解析默认 系列:版本 + 模式/
+		口径指纹；算出的基础行由 build_live_rows 内部缓存（_ROWS_CACHE）持有，
+		实盘 tab 构建时同一键直接命中。任何异常/键不准 = 仅回退到原本的同步构建，
+		零副作用。
+		"""
+		def work():
+			try:
+				from Lushan.data.manager import DataManager
+				from Lushan.data.live_config import LIVE_MODE_FLAT, profile_tag
+				from Lushan.pipelines.predict import (
+					available_machine_baseline_keys,
+					available_machine_model_keys, available_machine_versions)
+				from Lushan.app.live.common import build_live_rows
+
+				dm = DataManager()
+				cfg = dm.get_live_config()
+				store = dm.store
+				# 与 LiveTab._refresh_model_list 同源：来源 tab（全部/基线）决定注册表与
+				# 可见系列，两边不一致时预取算出的桶键与 populate 不同 = 白干。
+				source = cfg.last_source()
+				keys = (available_machine_baseline_keys() if source == "基线"
+						else available_machine_model_keys())
+				registered = sorted({k.partition(":")[0] for k in keys})
+				if not registered:
+					return
+				visible = [s for s in cfg.visible_series(source) if s in registered]
+				if not visible:
+					visible = (registered if source == "基线"
+							   else (registered[:1] or ["(无)"]))
+				last = cfg.last_model()
+				m_series, _, m_ckpt = (self.machine.model_key or "").partition(":")
+				series = last[0] if (last and last[0] in visible) else \
+					(m_series if m_series in visible else visible[0])
+				versions = available_machine_versions(series, source)
+				if last and last[0] == series and last[1] in versions:
+					version = last[1]
+				elif m_series == series and m_ckpt in versions:
+					version = m_ckpt
+				else:
+					version = "best" if "best" in versions else versions[0]
+				key = f"{series}:{version}"
+				if cfg.last_live_mode() == LIVE_MODE_FLAT:
+					key += "::flat"
+				key += f"::p{profile_tag(cfg.profile(series))}"
+				if not store.has_model(key):
+					return
+				build_live_rows(store, key, dm,
+								c1430=bool(store.model_meta(key).get("c1430")))
+			except Exception:
+				pass   # 预热失败不影响启动：实盘 tab 会按原路径同步构建
+
+		threading.Thread(target=work, name="live-rows-prefetch", daemon=True).start()
 
 	def _init_services(self):
 		from Lushan.services.constants import HISTORY_FILE, TOTAL_BARS
@@ -158,10 +251,8 @@ class KlineBootCampApp:
 		DataManager().load_all()
 
 	def _build_ui(self):
+		"""建界面骨架：tab 栏 + 三个内容容器（重活 tab 由启动步骤分步构建）。"""
 		from Lushan.ui.theme import CTkColors, FONT_FAMILY
-		from Lushan.app.training import TrainingTab
-		from Lushan.app.live import LiveTab
-		from Lushan.app.live_quality import QualityTab
 
 		# --- Chrome-style tab bar ---
 		self._tab_names = ["实盘", "训练", "质量分"]
@@ -194,9 +285,7 @@ class KlineBootCampApp:
 			btn.pack(side="left", padx=(0, 2))
 			self._tab_buttons[name] = btn
 
-		# Content area with border top matching active tab.
-		self._tab_content_border = ctk.CTkFrame(self.root, fg_color=CTkColors.ACCENT, height=3, corner_radius=0)
-		self._tab_content_border.pack(fill="x")
+		# Content area（2026-12-13 用户令：去掉标签页下方的 3px 强调色横线）。
 		self._tab_content_frame = ctk.CTkFrame(self.root, fg_color=CTkColors.TAB_ACTIVE_BG, corner_radius=0)
 		self._tab_content_frame.pack(fill="both", expand=True)
 
@@ -209,16 +298,35 @@ class KlineBootCampApp:
 		self.training_tab_view = self._tab_views["训练"]
 		self.quality_tab_view = self._tab_views["质量分"]
 
-		self.training_tab = TrainingTab(self.training_tab_view, self)
-		self.live_tab = LiveTab(self.live_tab_view, self)
-		self.quality_tab = QualityTab(self.quality_tab_view, self)
+		# 重活 tab 不在骨架里建（见 _build_training_tab/_build_live_tab）。
+		self.quality_tab = None
+		self._quality_tab_loaded = False
 
 		# Show initial tab.
 		self._tab_views["实盘"].pack(fill="both", expand=True)
 
 		# Keep theme button on top
 		self._theme_btn.lift()
+		# 主界面根级兄弟窗口已创建（Tk 新窗口默认叠在最上层）——立即把启动遮罩
+		# 重新置顶，否则遮罩会被 tab 栏/白色内容帧盖住（= 启动后白屏的真因）。
+		getattr(self._overlay, "_keep_on_top", lambda: None)()
 		self._ui_built = True
+
+	def _build_training_tab(self):
+		from Lushan.app.training import TrainingTab
+		self.training_tab = TrainingTab(self.training_tab_view, self)
+
+	def _build_live_tab(self):
+		from Lushan.app.live import LiveTab
+		self.live_tab = LiveTab(self.live_tab_view, self)
+
+	def _ensure_quality_tab_loaded(self):
+		"""质量分 tab 懒建（首次切到该 tab 才构建；含它自己的实盘行加载，~4s）。"""
+		if self._quality_tab_loaded:
+			return
+		self._quality_tab_loaded = True
+		from Lushan.app.live_quality import QualityTab
+		self.quality_tab = QualityTab(self.quality_tab_view, self)
 
 	def _switch_tab(self, name: str):
 		"""Switch to the named tab (Chrome-style)."""
@@ -242,6 +350,9 @@ class KlineBootCampApp:
 			text_color=CTkColors.TEXT,
 		)
 		self._tab_views[name].pack(fill="both", expand=True)
+		# 质量分 tab 懒建：首次切入才构建（启动期不做）。
+		if name == "质量分":
+			self._ensure_quality_tab_loaded()
 		# Trigger lazy load for training tab.
 		if name == "训练":
 			self._ensure_training_tab_loaded()

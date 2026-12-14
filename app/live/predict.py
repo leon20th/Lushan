@@ -121,12 +121,30 @@ class LivePredictMixin:
 					f"费 {profile.get('fee_buy_bps', 0)}/{profile.get('fee_sell_bps', 0)}bps"
 					f"（每票独立账户）")
 		msg += ("\nage gate: 开（龄表门控，出池超龄禁买）" if int(profile.get("age_gate") or 0) else "") + "\n\n预测约5000只股票，需要一些时间。"
+
+		# 实盘口径编辑（自「详细配置」移入，2026-12-13）：只针对当前模型系列；
+		# 「确定」即保存并按新口径执行本次更新，历史记录不清空（多口径记录并存）。
+		def _profile_body(body):
+			from Lushan.app.live.profile_editor import attach_profile_editor
+			return attach_profile_editor(body, _cfg, model_key)
+
 		chosen = ask_date_range(self.app.root, "实盘预测", msg,
-								default_start=default_start, default_end=default_end)
+								default_start=default_start, default_end=default_end,
+								extra_body=_profile_body)
 		if not chosen:
 			return
 		start_date = chosen["start_date"]
 		end_date = chosen["end_date"]
+		prof_new = chosen.get("profile")
+		if prof_new:
+			_cfg.set_profile(model_key, prof_new)
+			_cfg.save()
+			profile = _cfg.profile(model_key)
+			is_portfolio = str(profile.get("mode")) == "portfolio"
+			# 口径指纹变了 → 桶键跟着变；新口径桶独立记账（旧口径记录原样保留）。
+			store_key = self._record_key(model_key)
+			old_date = self.store.dataset_latest_date(store_key)
+			has_history = bool(old_date and self.store.has_model(store_key))
 
 		# 组合口径不走增量校验，这里补一个通用起止检查。
 		if start_date > end_date:
@@ -227,7 +245,8 @@ class LivePredictMixin:
 						cancel_event=cancel_event,
 						progress_queue=progress_queue,
 						c1430=c1430,
-						source=model_source)
+						source=model_source,
+						record_key=store_key)
 				else:
 					records, sl = run_live_prediction(
 						self.app.machine, self.store, self.data,
@@ -237,7 +256,8 @@ class LivePredictMixin:
 						fee_buy_bps=float(profile.get("fee_buy_bps") or 0.0),
 						fee_sell_bps=float(profile.get("fee_sell_bps") or 0.0),
 						c1430=c1430,
-						source=model_source)
+						source=model_source,
+						record_key=store_key)
 					extra = None
 				if c1430:
 					extra = {**(extra or {}), "c1430": True}

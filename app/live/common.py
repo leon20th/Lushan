@@ -2,7 +2,9 @@
 # -*- coding: utf-8 -*-
 """实盘 tab 共享常量与工具函数."""
 
+import os
 import re
+import threading
 
 
 def _normalize_code(code: str) -> str:
@@ -84,6 +86,110 @@ def none_last(value, reverse: bool = False):
 	return (0, value)
 
 
+def actionable_prob_rows(rows: list) -> list:
+	"""「可操作概率」展示口径（2026-12-14 用户定）：按**决策时刻（当天买卖之前）**的仓位态
+	把概率归一到本态可执行动作。
+
+	决策态判定：今天买入 → 决策时空仓（平仓起步，如空仓模式每个交易日）；
+	今天卖出/ST强平 → 决策时持仓；当天无买卖 → 按当前持仓。
+	空仓 → π买/π观 各自 ÷(π买+π观)；持仓 → π卖/π持 ÷(π卖+π持)；另一态两列 "--"。
+	不做涨跌停 mask（涨停仍显示买入概率）。返回新行列表（不改缓存行 dict）。"""
+	out = []
+	for r in rows:
+		if not isinstance(r, dict) or r.get("__add_row__"):
+			out.append(r)
+			continue
+		b, s = float(r.get("_prob_buy", 0.0)), float(r.get("_prob_sell", 0.0))
+		h, o = float(r.get("_prob_hold", 0.0)), float(r.get("_prob_observe", 0.0))
+		act = str(r.get("last_action", ""))
+		held = ((r.get("position") == "持仓" and act != "买入")
+				or act in ("卖出", "ST强平"))
+		if held:
+			d = s + h
+			if d > 0:
+				r = dict(r, prob_sell=f"{s / d:.3f}", prob_hold=f"{h / d:.3f}",
+						 prob_buy="--", prob_observe="--")
+			else:
+				r = dict(r, prob_sell="--", prob_hold="--",
+						 prob_buy="--", prob_observe="--")
+		else:
+			d = b + o
+			if d > 0:
+				r = dict(r, prob_buy=f"{b / d:.3f}", prob_observe=f"{o / d:.3f}",
+						 prob_sell="--", prob_hold="--")
+			else:
+				r = dict(r, prob_buy="--", prob_observe="--",
+						 prob_sell="--", prob_hold="--")
+		out.append(r)
+	return out
+
+
+# vp15 龙头值排名缓存：{(路径, mtime, tdi, days): {6位code: 窗口内最高名次}}
+_VP15_RANK_CACHE: dict = {}
+_VP15_MAXTDI: dict = {}          # (路径, mtime) → 表内最大 trade_date_idx
+
+
+def _pq_max_tdi(parquet: str):
+	"""parquet 内 trade_date_idx 最大值（只读行组元数据统计；无文件/无统计 → None）。"""
+	import pyarrow.parquet as pq
+	try:
+		mt = os.path.getmtime(parquet)
+	except OSError:
+		return None
+	ck = (parquet, mt)
+	if ck not in _VP15_MAXTDI:
+		try:
+			f = pq.ParquetFile(parquet)
+			i = f.schema.names.index("trade_date_idx")
+			st = f.metadata.row_group(f.metadata.num_row_groups - 1).column(i).statistics
+			val = int(st.max) if st is not None and st.max is not None else None
+		except Exception:
+			val = None
+		_VP15_MAXTDI.clear()
+		_VP15_MAXTDI[ck] = val
+	return _VP15_MAXTDI[ck]
+
+
+def _vp15_rank_map(date_key: str, days: int = 1, c1430: bool = False) -> dict:
+	"""{6位代码: 近 days 交易日最高龙头排名(名次最小；days=1 = 当日)} —— 未参排不返回。
+
+	源 = built_data/misc/vp15_rank.parquet（vp15_rank = (n−rank+1)/n 分位）；
+	反解整数名次：rank = (1 − 分位)·n + 1（n = 当日参排数），窗口内取 min。
+	c1430=True 且 vp15_rank_1430.parquet 覆盖当日（盘中 14:30 口径）时优先读它，否则日线表。"""
+	import pandas as pd
+	from AshareData.paths import BUILT_DATA_DIR
+	from AshareData.utils.exchanges_utils.a_open import get_trade_date_idx
+	date_key = str(date_key or "").replace("-", "")[:8]
+	tdi = get_trade_date_idx(date_key) if date_key else -1
+	if tdi < 0:
+		return {}
+	parquet = f"{BUILT_DATA_DIR}/misc/vp15_rank.parquet"
+	if c1430:
+		p1430 = f"{BUILT_DATA_DIR}/misc/vp15_rank_1430.parquet"
+		m = _pq_max_tdi(p1430)              # 1430 表含当日行才用（否则回退日线）
+		if m is not None and m >= tdi:
+			parquet = p1430
+	try:
+		mt = os.path.getmtime(parquet)
+	except OSError:
+		return {}
+	ck = (parquet, mt, tdi, days)
+	hit = _VP15_RANK_CACHE.get(ck)
+	if hit is not None:
+		return hit
+	df = pd.read_parquet(parquet, columns=["code", "trade_date_idx", "vp15_rank"],
+						 filters=[("trade_date_idx", ">=", tdi - days + 1),
+								  ("trade_date_idx", "<=", tdi)])
+	df = df[df.vp15_rank > 0]
+	rk = ((1.0 - df.vp15_rank)
+		  * df.groupby("trade_date_idx")["vp15_rank"].transform("size")
+		  ).round().astype(int) + 1
+	out = {str(c): int(r) for c, r in rk.groupby(df.code).min().items()}
+	_VP15_RANK_CACHE.clear()         # 只留最近一份
+	_VP15_RANK_CACHE[ck] = out
+	return out
+
+
 def build_live_rows(store, record_key, data, *, code_filter=None,
 					sort_column=None, sort_reverse: bool = True,
 					c1430: bool = False) -> list:
@@ -108,6 +214,8 @@ def build_live_rows(store, record_key, data, *, code_filter=None,
 				"prob_observe": "_prob_observe",
 				"trade_count": "_trade_count",
 				"gain5": "_gain5",
+				"leader": "_vp15_rank",
+				"leader30": "_vp15_best30",
 		}
 		internal_key = key_map.get(sort_column, sort_column)
 		rows.sort(
@@ -122,17 +230,34 @@ def build_live_rows(store, record_key, data, *, code_filter=None,
 
 # 行构建缓存：{(record_key, 口径, updated_at): 基础行}——换池/筛选/换页零重建。
 _ROWS_CACHE: dict = {}
+_ROWS_INFLIGHT: dict = {}      # 同一 key 正在构建时的完成事件（防预取/populate 各建一份）
 
 
 def _base_rows(store, record_key, data, c1430: bool) -> list:
-	"""基础行（未筛选未排序）缓存；记录桶更新（更新实盘）自动失效。"""
+	"""基础行（未筛选未排序）缓存；记录桶更新（更新实盘）自动失效。
+
+	单飞：预取线程在建同一桶时，调用方等待其完成而不是重复构建
+	（整表解析 ~2.6s，两份并发只会互相拖慢）。"""
 	ck = (record_key, bool(c1430), str(store.model_meta(record_key).get("updated_at", "")))
-	if ck in _ROWS_CACHE:
-		return _ROWS_CACHE[ck]
-	rows = _build_base_rows(store, record_key, data, c1430)
-	_ROWS_CACHE.clear()          # 行 dict 体量大，只保留最近一份
-	_ROWS_CACHE[ck] = rows
-	return rows
+	hit = _ROWS_CACHE.get(ck)
+	if hit is not None:
+		return hit
+	ev = _ROWS_INFLIGHT.get(ck)
+	if ev is not None:
+		ev.wait(15.0)
+		hit = _ROWS_CACHE.get(ck)
+		if hit is not None:
+			return hit
+	my_ev = threading.Event()
+	_ROWS_INFLIGHT[ck] = my_ev
+	try:
+		rows = _build_base_rows(store, record_key, data, c1430)
+		_ROWS_CACHE.clear()          # 行 dict 体量大，只保留最近一份
+		_ROWS_CACHE[ck] = rows
+		return rows
+	finally:
+		_ROWS_INFLIGHT.pop(ck, None)
+		my_ev.set()
 
 
 def _build_base_rows(store, record_key, data, c1430: bool) -> list:
@@ -148,32 +273,20 @@ def _build_base_rows(store, record_key, data, c1430: bool) -> list:
 	status_date = status_date or str(
 		data.get_dataset_meta().get("latest_date", ""))[:10].replace("-", "")
 	limit_store = data.get_limit_reason_store()
+	vp15 = _vp15_rank_map(status_date, c1430=c1430) if status_date else {}
+	vp15_30 = _vp15_rank_map(status_date, 30, c1430=c1430) if status_date else {}
 	up_codes = limit_store.codes_by_date("up", status_date) if status_date else set()
 	down_codes = limit_store.codes_by_date("down", status_date) if status_date else set()
 	suspended_codes = {c for c, since in data.get_suspended_stocks().items()
 					   if since.replace("-", "") <= status_date} if status_date else set()
 
-	# 末笔收益率口径：当天持股 / 当天刚卖 = 上一次买入价 → 当天收盘（价格口径，
-	# 不依赖被仿真日冻结的账户净值）；其余（早先已平仓）无当前末笔 → "--"。
-	model_date = str(latest_date or "").replace("-", "") or status_date
-	model_date_iso = (f"{model_date[:4]}-{model_date[4:6]}-{model_date[6:]}"
-					  if len(model_date) == 8 else "")
-
+	# 末笔收益率：直接取实盘记录原值（引擎在预测时按账户净值口径算好；
+	# 2026-12-13 用户令：不得再用日线收盘价二次计算）。
 	rows = []
 	for code, rec in stocks.items():
 		pos = int(rec.get("position", 0))
 		terminal_ret = float(rec.get("terminal_return", 0.0))
-		hist = rec.get("history") or []
-		just_sold = bool(hist) and hist[-1].get("action") == "sell" \
-			and str(hist[-1].get("date")) == model_date_iso
-		if pos > 0 or just_sold:
-			entry_price = float((rec.get("carry_state") or {}).get("entry_price") or 0.0)
-			close_now = (data.get_close_on(code, model_date, c1430=c1430)
-						 if (entry_price > 0 and model_date) else None)
-			last_trade_ret = (close_now / entry_price - 1.0) if close_now \
-				else rec.get("last_trade_return")
-		else:
-			last_trade_ret = None
+		last_trade_ret = rec.get("last_trade_return")
 		last_action = rec.get("last_action", "observe")
 		probs = rec.get("last_action_probs", {})
 		trade_count = int(rec.get("trade_count", 0))
@@ -188,9 +301,12 @@ def _build_base_rows(store, record_key, data, c1430: bool) -> list:
 				 if status_date else None)
 		day_change = (data.get_day_change(code, status_date, c1430=c1430)
 					  if status_date else None)
+		leader = vp15.get(pure_code)
+		leader30 = vp15_30.get(pure_code)
 
-		# 当天状态: 涨停/跌停优先，其次停牌，其余正常（c1430 实盘=14:30 判板）。
-		if c1430:
+		# 当天状态: 涨停/跌停优先，其次停牌，其余正常（盘中日=14:30 判板；
+		# 已完成日（c1430 历史回看）=日线终值名单）。
+		if c1430 and status_date and data.is_intraday_date(status_date):
 			_st = data.get_day_status_1430(code, status_date) if status_date else 0
 			if _st == 1:
 				day_status = "涨停"
@@ -221,11 +337,18 @@ def _build_base_rows(store, record_key, data, c1430: bool) -> list:
 			"_prob_observe": float(probs.get('observe', 0)),
 			"_trade_count": trade_count,
 			"_gain5": gain5,
+			"_day_change": day_change,
+			"_vp15_rank": leader,
+			"_vp15_best30": leader30,
 			"code": code,
 			"name": data.stock_code_to_name(code) or rec.get("name", ""),
 			"day_status": day_status,
 			"kpl_theme": kpl_theme,
-			"gain5": f"{gain5 * 100:+.2f}%" if gain5 is not None else "--",						"day_change": f"{day_change * 100:+.2f}%" if day_change is not None else "--",			"position": "持仓" if pos > 0 else "空仓",
+			"gain5": f"{gain5 * 100:+.2f}%" if gain5 is not None else "--",
+			"day_change": f"{day_change * 100:+.2f}%" if day_change is not None else "--",
+			"leader": str(leader) if leader is not None else "--",
+			"leader30": str(leader30) if leader30 is not None else "--",
+			"position": "持仓" if pos > 0 else "空仓",
 			"terminal_return": f"{terminal_ret * 100:+.2f}%",
 			"last_trade_return": f"{last_trade_ret * 100:+.2f}%" if last_trade_ret is not None else "--",
 			"quality_score": f"{rec['quality_score']:+.2f}" if rec.get("quality_score") is not None else "--",

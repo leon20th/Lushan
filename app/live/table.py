@@ -3,7 +3,9 @@
 """实盘表格宿主 mixin: 自选「+」哨兵行等宿主钩子（组件本体见 Lushan.ui.stock_table）。"""
 
 from Lushan.ui.stock_table import StockTableMixin
-from Lushan.app.live.common import _ADD_ROW_SENTINEL, _normalize_code, build_live_rows
+from Lushan.data.live_config import PROB_MODE_COND
+from Lushan.app.live.common import (
+	_ADD_ROW_SENTINEL, _normalize_code, actionable_prob_rows, build_live_rows)
 
 
 class LiveTableMixin(StockTableMixin):
@@ -16,20 +18,21 @@ class LiveTableMixin(StockTableMixin):
 			self._all_rows = []
 			self._page = 0
 			self._draw_rows()
-			self.status_var.set("无数据，请点击'更新实盘'进行首次预测")
+			self.status_var.set("无数据，请从「菜单 ▾ → 更新实盘」首次生成")
 			self._refresh_filter_status()
 			return
 
 		stocks = self.store.stock_records(self._record_key())
-		latest_date = self.store.dataset_latest_date(self._record_key())
 		rows = build_live_rows(
 			self.store, self._record_key(), self.data,
 			code_filter={self._stock_filter_code} if self._stock_filter_code else None,
 			sort_column=self._sort_column if self._sort_column in self._col_ids else None,
 			sort_reverse=self._sort_reverse,
 			c1430=bool(self.store.model_meta(self._record_key()).get("c1430")))
-		self.status_var.set(
-			f"模型: {self._current_model_key} | 数据日期: {latest_date} | 股票数: {len(stocks)}")
+		if getattr(self, "_prob_mode", "") == PROB_MODE_COND:
+			rows = actionable_prob_rows(rows)
+		# 数据日期 / 股票数已由下方快照统计条（_snap_var / _stats_var）显示，顶栏不重复。
+		self.status_var.set("")
 
 		rows_before_filter = rows  # sorted, before any filters applied
 		# Cache master (unfiltered) rows for category switching.

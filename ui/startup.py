@@ -114,11 +114,27 @@ class StartupOverlay:
                 self._canvas.itemconfigure(self._status_id, text=status)
             except Exception:
                 pass
+        self._keep_on_top()
+
+    def _keep_on_top(self):
+        """遮罩必须始终在 root 最顶层（2026-12-13 白屏真凶）。
+
+        Tk 同父兄弟窗口按**创建顺序**堆叠：遮罩先建，之后 _build_ui 建的 tab 栏/
+        内容帧（浅色主题下是纯白）都是它的上位兄弟 → 建界面的那一刻起遮罩就被
+        盖住，用户看到的是“白屏”，直到遮罩销毁才露出内容。所以每次进度更新/
+        动画帧都要重新置顶（lift 只是一个 restack 请求，代价可忽略）。
+        """
+        if self._frame is not None:
+            try:
+                self._frame.lift()
+            except Exception:
+                pass
 
     def _animate_starfield(self):
         """Redraw stars with twinkling effect."""
         if self._canvas is None:
             return
+        self._keep_on_top()
         self._canvas.delete("star")
         self._canvas.delete("nebula")
         self._tick += 1

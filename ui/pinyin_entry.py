@@ -331,14 +331,46 @@ def _ensure_jieba_index() -> Dict[str, List[Tuple[str, int]]]:
 # ======================================================================
 # Preload all indexes at import time (~1.5 s) so the first keystroke is instant.
 # ======================================================================
+_PRELOAD_GATE = threading.Event()      # 启动画面撤除后放行（不抢启动期 GIL）
+
+
 def _preload():
-    _char_freq_rank()
-    _ensure_index()
-    _ensure_jieba_index()
+    # 构建全程是纯 Python 循环（jieba 前缀词典 + 两套索引，实测 ~2.0s），与启动
+    # 建界面的主线程争 GIL 会把启动拖慢 ~4s ⇒ 冷启动就把线程挂起，等
+    # 宿主在启动画面撤除瞬间 release_preload()；既不抢启动，也远早于用户首次输入。
+    _PRELOAD_GATE.wait(timeout=120.0)
+    import sys
+    old = sys.getswitchinterval()
+    sys.setswitchinterval(0.0005)   # 撤罩瞬间主线程仍在收尾：给细时间片
+    try:
+        _char_freq_rank()
+        _ensure_index()
+        _ensure_jieba_index()
+    finally:
+        sys.setswitchinterval(old)
 
 
-# 后台线程预热索引（不阻塞启动；前台首用会在构建锁上等待而非重复构建）。
-threading.Thread(target=_preload, name="pinyin-preload", daemon=True).start()
+def release_preload():
+    """放行预载线程（启动画面撤除后调用；幂等）。"""
+    _PRELOAD_GATE.set()
+
+
+_PRELOAD_STARTED = False
+
+
+def start_preload_thread():
+    """启动后台索引预热（幂等；建议冷启动即调用）。
+
+    2026-12-14 用户令：必须在冷启动时挂起后台预载，不能等首次输入才建（+15s
+    延迟也取消）。线程在 _PRELOAD_GATE 上等待，宿主在启动画面撤除后调
+    release_preload() 立即开始构建（~2s 完成，远早于首次输入）。
+    首次输入若赶在预热前，前台会在 _BUILD_LOCK 上等待并自行构建（只慢一次）。
+    """
+    global _PRELOAD_STARTED
+    if _PRELOAD_STARTED:
+        return
+    _PRELOAD_STARTED = True
+    threading.Thread(target=_preload, name="pinyin-preload", daemon=True).start()
 # 3.  PinyinEntry widget
 # ======================================================================
 class PinyinEntry(tk.Frame):

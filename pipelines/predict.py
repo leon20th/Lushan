@@ -408,12 +408,14 @@ def run_live_prediction(machine, store, data, model_key: str, start_date: str, e
 					progress_queue: Optional[queue.Queue] = None,
 						fee_buy_bps: float = 0.0, fee_sell_bps: float = 0.0,
 						c1430: bool = False,
-						source: str = "scanned") -> tuple:
+						source: str = "scanned",
+						record_key: str = "") -> tuple:
 	"""Run PPO prediction for the date range [start_date, end_date].
 
 	carry_state is derived from history at the trading day *before*
 	start_date, so PPO's starting position always matches the history
 	context — no more hold-with-position-change bugs.
+	record_key=store 桶键（默认 model_key）：增量合并/承接读该桶的旧记录。
 	"""
 	import tqdm as _tqdm
 	from bisect import bisect_left, bisect_right
@@ -424,6 +426,7 @@ def run_live_prediction(machine, store, data, model_key: str, start_date: str, e
 		cancel_event = threading.Event()
 	if progress_queue is None:
 		progress_queue = queue.Queue()
+	rk = record_key or model_key
 
 	# Compute gap_days = number of trading days in [start_date, end_date].
 	trade_dates = data.get_trade_date_list()
@@ -442,7 +445,7 @@ def run_live_prediction(machine, store, data, model_key: str, start_date: str, e
 	# 数据与决策全部走 machine.rollout_range（trainer _eval_days 内核，一次区间回放）；
 	# 该路径的 storage/loader 均由 build_train_and_val_dataloaders 统一出口产出。
 	stock_records: Dict[str, dict] = {}
-	existing_stocks = store.full_records(model_key) if store.has_model(model_key) else {}
+	existing_stocks = store.full_records(rk) if store.has_model(rk) else {}
 
 	# ── Build carry_states from history at (start_date - 1 trading day).
 	# This guarantees PPO starts with the same position as the history
@@ -451,32 +454,70 @@ def run_live_prediction(machine, store, data, model_key: str, start_date: str, e
 	start_int_val = int(start_int)
 
 	def _carry_from_history(code: str) -> Optional[dict]:
-		"""Extract carry_state from history at the trading day before start_date."""
+		"""窗口前一日（prev_td）的账户状态：nav/peak/entry/holding_age 全部由流水严格重建。
+
+		2026-12-14 修复：旧版 peak/entry_price/holding_age 取自记录末端 carry_state
+		（= 最新日状态），只要窗口不是「接在历史尾部往后推」就会把未来状态带回去
+		（重跑/重看某段窗口时账户特征全错）；而 prev_td 前根本没有流水时返回 None，
+		由 _carry_of 决定语义（空仓起，绝不拿末端 carry 叠加 → 修 723% 复利 bug）。
+		"""
 		hist = existing_stocks.get(code, {}).get("history", [])
 		if not hist or prev_trade_day_int is None:
 			return None
 		prev_td = int(prev_trade_day_int)
-		# Find the last history entry with date_int <= prev_td.
-		for entry in reversed(hist):
-			if entry.get("date_int", 0) <= prev_td:
-				prev_cs = existing_stocks.get(code, {}).get("carry_state", {})
-				return {
-					"position": int(entry.get("position", 0)),
-					"nav": float(entry.get("nav", 1.0)),
-					"peak_nav": float(prev_cs.get("peak_nav", entry.get("nav", 1.0))),
-					"step_index": int(prev_cs.get("step_index", 0)),
-					# loader 线（holding_age 账户）需要；v7/ndays 忽略多余键
-					"entry_price": float(prev_cs.get("entry_price", 0.0) or 0.0),
-					"holding_age": int(prev_cs.get("holding_age", 0) or 0),
-				}
-		return None
+		peak, last_buy_i, hit = 1.0, -1, -1
+		for i, entry in enumerate(hist):
+			d = int(entry.get("date_int", 0) or 0)
+			if d > prev_td:
+				break
+			peak = max(peak, float(entry.get("nav", 1.0) or 1.0))
+			if str(entry.get("action") or "") == "buy":
+				last_buy_i = i
+			hit = i
+		if hit < 0:
+			return None           # 窗口起点之前没有任何流水 → 空仓起（不用末端 carry）
+		entry = hist[hit]
+		nav = float(entry.get("nav", 1.0) or 1.0)
+		position = int(entry.get("position", 0) or 0)
+		# entry_price / holding_age：新流水逐日存了账户快照（2026-12-14 起），
+		# 直接用；旧流水没有 → 用「最后一次买入日的收盘价」重建（买入按当日收盘成交）。
+		if entry.get("entry_price") is not None:
+			entry_price = float(entry.get("entry_price") or 0.0)
+			holding_age = int(entry.get("holding_age", 0) or 0)
+		else:
+			entry_price = 0.0
+			holding_age = 0
+			if last_buy_i >= 0 and position > 0:
+				_b = hist[last_buy_i]
+				entry_price = float(_b.get("close", 0.0) or 0.0)
+				holding_age = max(0, hit - last_buy_i)
+		return {
+			"position": position,
+			"nav": nav,
+			"peak_nav": peak,
+			"step_index": int(entry.get("step_index", 0) or 0) or hit + 1,
+			# loader 线（holding_age 账户）需要；v7/ndays 忽略多余键
+			"entry_price": entry_price,
+			"holding_age": holding_age,
+		}
 
 	progress_queue.put(("log", (f"seq_len={seq_len}  gap={gap_days}  batch_size={cfg.batch_size}", "step")))
 
-	# ── 一次区间 rollout：完全复用 trainer 的 _eval_days 决策内核（与 run_eval 同径），
-	#    不再逐批 predict；carry = start_date 前一交易日的账户状态（无历史=空仓起）。
+	# ── 一次区间 rollout：完全复用 trainer 的 _eval_days 决策内核（与 run_eval 同径）。
+	#    carry 语义（2026-12-14 修正）：
+	#      · 窗口前一日有流水 → 从那个状态接续（增量向前推的正常路径）；
+	#      · 窗口从历史起点之前开始（重跑/扩大窗口）→ **空仓 1.0 起**，由重放
+	#        重建该段，历史按合并规则覆盖——旧版错误地回退到末端 carry_state，
+	#        导致同一段收益被反复复合（实测 723% 假收益）；
+	#      · 无任何历史（新票）→ 有 carry_state 旧记录时仍用其；否则空仓。
 	def _carry_of(code):
-		return _carry_from_history(code) or existing_stocks.get(code, {}).get("carry_state")
+		rec = existing_stocks.get(code, {})
+		cs = _carry_from_history(code)
+		if cs is not None:
+			return cs
+		if rec.get("history"):
+			return None           # 窗口从头重放：空仓重算，绝不叠末端 carry
+		return rec.get("carry_state")
 
 	carries = {code: cs for code in existing_stocks if (cs := _carry_of(code))}
 
@@ -533,7 +574,6 @@ def run_live_prediction(machine, store, data, model_key: str, start_date: str, e
 				}
 
 				prev = existing_stocks.get(code, {})
-				new_trade_count = int(summary.get("trade_count", 0))
 				new_last_trade_ret = compute_last_trade_return(
 					ops, prev.get("history", []),
 					final_position=int(final_state.get("position", 0)),
@@ -543,6 +583,7 @@ def run_live_prediction(machine, store, data, model_key: str, start_date: str, e
 				# replace entries inside the range with new ops.
 				history = [h for h in prev.get("history", [])
 						   if h.get("date_int", 0) < start_int_val or h.get("date_int", 0) > int(end_int)]
+				_base_step = int((carries.get(code) or {}).get("step_index", 0) or 0)
 				for op in ops:
 					op_date_int = int(op.get("date", 0))
 					op_date_str = int_to_datestr(op_date_int) if op_date_int else end_date
@@ -552,6 +593,14 @@ def run_live_prediction(machine, store, data, model_key: str, start_date: str, e
 						"action": op.get("action", "observe"),
 						"nav": float(op.get("nav", 1.0)),
 						"position": int(op.get("position_after", 0)),
+					# 当日账户快照（2026-12-14 起）：重跑/接续窗口时 carry 严格由流水重建，
+					# 不再依赖记录末端的 carry_state（旧版会把未来峰值/成本带回过去）。
+					"close": op.get("close"),
+					"entry_price": op.get("entry_price"),
+					"peak_nav": op.get("peak_nav"),
+					"holding_age": op.get("holding_age"),
+					"step_index": (None if op.get("step_index") is None
+								   else _base_step + int(op.get("step_index") or 0)),
 					# 当日原始 softmax（与 last_action_probs 同口径）：供 K线悬浮窗逐日展示
 					"probs": dict(op.get("raw_action_probabilities") or op.get("action_probabilities") or {}),
 					})
@@ -564,7 +613,10 @@ def run_live_prediction(machine, store, data, model_key: str, start_date: str, e
 					"position": int(final_state.get("position", 0)),
 					"terminal_return": float(summary.get("terminal_return", 0.0)),
 					"nav": float(final_state.get("nav", 1.0)),
-					"trade_count": int(prev.get("trade_count", 0)) + new_trade_count,
+					# 交易次数按合并后流水重算（2026-12-14）：旧版 上轮计数+本轮 在
+					# 重叠窗口重跑时反复累加（实测 42 笔 vs 真实 22 笔）。
+					"trade_count": sum(1 for _h in history
+									   if str(_h.get("action") or "") in ("buy", "sell")),
 					"last_trade_return": new_last_trade_ret,
 					"last_action": last_op.get("action", "observe"),
 					"last_action_probs": {k: float(v) for k, v in last_probs.items()},
@@ -773,13 +825,15 @@ def run_live_prediction_portfolio(machine, store, data, model_key: str,
 								  cancel_event: Optional[threading.Event] = None,
 								  progress_queue: Optional[queue.Queue] = None,
 								  c1430: bool = False,
-				  source: str = "scanned"):
+				  source: str = "scanned",
+				  record_key: str = ""):
 	"""组合口径实盘回放（run_eval_portfolio 同一账本）→ (records, seq_len, extra_meta)。
 
 	承接：上轮末账本快照（meta["book_end"]，按 model_key 隔离）在 start 晚于
 	上轮末决策日时回灌（影子账户 + 现金/每仓市值）——增量窗口从真实持仓续算；
 	窗口重叠（start ≤ 上轮末日）则忽略快照按空账户重放。承接轮的 records 与上轮
 	history/trade_count 累计。[extra_meta["book_end"]] 供下一轮承接（取消不落库）。
+	record_key=store 桶键（默认 model_key）：承接/累加读该桶的旧账本与旧记录。
 	"""
 	from bisect import bisect_left, bisect_right
 
@@ -787,6 +841,7 @@ def run_live_prediction_portfolio(machine, store, data, model_key: str,
 		cancel_event = threading.Event()
 	if progress_queue is None:
 		progress_queue = queue.Queue()
+	rk = record_key or model_key
 	trade_dates = data.get_trade_date_list()
 	start_int = start_date.replace("-", "")
 	end_int = end_date.replace("-", "")
@@ -797,9 +852,9 @@ def run_live_prediction_portfolio(machine, store, data, model_key: str,
 	progress_queue.put(("log", (f"组合口径回放: {start_date} ~ {end_date}  "
 									f"N={n_slots} fee={fee_buy_bps}/{fee_sell_bps}bps  交易日={gap_days}", "step")))
 	# ── 承接上轮：读该 model_key 的末账本快照（start ≤ 上轮末日时忽略，避免用未来状态重放）。
-	prev_meta = (store.model_meta(model_key)
-				 if (store is not None and store.has_model(model_key)) else {})
-	prev_records = store.full_records(model_key) if prev_meta else {}
+	prev_meta = (store.model_meta(rk)
+				 if (store is not None and store.has_model(rk)) else {})
+	prev_records = store.full_records(rk) if prev_meta else {}
 	prev_book = prev_meta.get("book_end") or {}
 	initial_book = None
 	if prev_book.get("accounts"):
