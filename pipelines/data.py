@@ -13,6 +13,7 @@
 """
 
 import os
+import signal
 import subprocess
 from bisect import bisect_right
 from typing import Optional
@@ -36,6 +37,29 @@ MARKET_DATA_SCRIPTS = [
 ]
 
 
+def _stop_update_process(proc):
+	"""停止整组更新进程并回收父进程，避免取消后 worker 继续改写行情。"""
+	def stop(sig):
+		try:
+			if os.name == 'posix':
+				os.killpg(proc.pid, sig)
+			elif sig == signal.SIGTERM:
+				proc.terminate()
+			else:
+				proc.kill()
+		except ProcessLookupError:
+			pass
+	stop(signal.SIGTERM)
+	try:
+		proc.wait(timeout=5)
+	except subprocess.TimeoutExpired:
+		stop(signal.SIGKILL)
+		proc.wait()
+	# 父进程可能先退出，但同组 worker 仍在运行。
+	if os.name == 'posix':
+		stop(signal.SIGKILL)
+
+
 def update_market_data(project_root: str, python_bin: str, cancel_event, on_line,
 					   c1430: bool = False):
 	"""按序执行 MARKET_DATA_SCRIPTS，输出经 *on_line(text, tag="")* 回显。
@@ -46,11 +70,14 @@ def update_market_data(project_root: str, python_bin: str, cancel_event, on_line
 	只更新今天 1430 快照所需（m15 今日 bar + kline/kline_1430 今天行），不跑全量。
 	"""
 	if c1430:
+		from AshareData.utils.exchanges_utils.a_open import get_target_trade_date
+		target_date = get_target_trade_date(c1430=True)
 		steps = [
 			("m15 盘中（今日→1430）", [python_bin, "-u",
 				"AshareData/datautils/kline_scripts/m15/update_m15.py", "--c1430"]),
 			("c1430 今日行增量", [python_bin, "-u",
-				"AshareData/datautils/dataloaders/feature_build/update_c1430.py"]),
+				"AshareData/datautils/dataloaders/feature_build/update_c1430.py",
+				"--today", target_date]),
 		]
 	else:
 		steps = [(rel, ["bash", rel]) for rel in MARKET_DATA_SCRIPTS]
@@ -62,18 +89,18 @@ def update_market_data(project_root: str, python_bin: str, cancel_event, on_line
 
 		script = os.path.join(project_root, cmd[-1])
 		if cmd[0] == "bash" and not os.path.isfile(script):
-			on_line(f"  [SKIP] 文件不存在: {script}", "fail")
-			continue
+			raise FileNotFoundError(f"行情更新脚本不存在: {script}")
 
 		proc = subprocess.Popen(
 			cmd,
 			stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
 			cwd=project_root,
+			start_new_session=(os.name == 'posix'),
 			env={**os.environ, "PYTHON_BIN": python_bin})
 		try:
 			for raw in proc.stdout:
 				if cancel_event.is_set():
-					proc.kill()
+					_stop_update_process(proc)
 					return
 				line = raw.decode("utf-8", errors="replace")
 				if "\r" in line:
@@ -84,14 +111,15 @@ def update_market_data(project_root: str, python_bin: str, cancel_event, on_line
 					on_line(line.rstrip("\n"))
 			proc.wait()
 		except BaseException:
-			proc.kill()
-			proc.wait()
+			_stop_update_process(proc)
 			raise
+		finally:
+			proc.stdout.close()
 		if proc.returncode == 0:
 			on_line(f"  [OK] {label}", "ok")
 		else:
 			on_line(f"  [FAIL] exit code {proc.returncode}", "fail")
-			return
+			raise RuntimeError(f"行情更新失败：{label}（退出码 {proc.returncode}）")
 
 
 def get_dataset_meta() -> dict:

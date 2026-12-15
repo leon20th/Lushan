@@ -29,6 +29,9 @@ class LivePredictMixin:
 			self._market_runner.start(
 				title="行情数据更新中", task_fn=lambda ce, tw: None)  # triggers cancel
 			return
+		if self._prediction_running:
+			show_alert(self.app.root, "预测进行中", "请等待实盘预测完成后再更新行情数据。", level="warn")
+			return
 
 		def _task(cancel_event, term_write):
 			from env_setting import ROOT
@@ -62,6 +65,9 @@ class LivePredictMixin:
 				self._prediction_cancel.set()
 				self._term_write("正在终止…", "header")
 			return
+		if self._market_runner.running:
+			show_alert(self.app.root, "行情更新中", "行情数据正在更新，请完成后再更新实盘。", level="warn")
+			return
 
 		from bisect import bisect_right
 
@@ -72,18 +78,16 @@ class LivePredictMixin:
 		is_portfolio = str(profile.get("mode")) == "portfolio"
 		flat = self._live_mode == LIVE_MODE_FLAT
 		store_key = self._record_key(model_key)   # 按模式落库：空仓模式独立桶（::flat）
+		self.data.reload_dataset_meta()
 		meta = self.data.get_dataset_meta()
 		if not meta or not meta.get("latest_date"):
 			show_alert(self.app.root, "无数据", "未找到 _meta.json，请先构建 uniform 数据。", level="warn")
 			return
 
 		latest_date = str(meta["latest_date"])[:10]
-		# 盘中 1430 模式（2026-12-03）：14:30~15:00 且今天是交易日 ⇒ 目标日=今天、
-		# c1430 特征（决策行取今天 14:30 快照）、日期标注 (1430)。
-		from datetime import datetime as _dt
-		from AshareData.utils.exchanges_utils.a_open import is_c1430_window
-		c1430 = is_c1430_window()
-		end_ref = _dt.now().strftime("%Y-%m-%d") if c1430 else latest_date
+		# 已发布的 1430 快照收盘后仍有效；完整日线追上后才切回日线口径。
+		from Lushan.pipelines.live_dates import get_live_prediction_target
+		end_ref, c1430 = get_live_prediction_target(latest_date)
 		trade_dates = self.data.get_trade_date_list()
 		old_date = self.store.dataset_latest_date(store_key)
 		has_history = bool(old_date and self.store.has_model(store_key))
@@ -104,7 +108,7 @@ class LivePredictMixin:
 
 		msg = f"模型: {model_key}"
 		if c1430:
-			msg += "\n口径: 盘中 1430（决策行=今天 14:30 快照；日期标注 1430）"
+			msg += f"\n口径: 14:30 快照（最新可用日期 {end_ref}；日期标注 1430）"
 		msg += (f"\n模式: {self._live_mode}（每天空仓起始、不承接前日；收益/净值不计）" if flat
 				else f"\n模式: {self._live_mode}")
 		if has_history:
@@ -354,10 +358,17 @@ class LivePredictMixin:
 			self.status_var.set(msg)
 			show_alert(self.app.root, "保存中止", msg, level="error")
 			return
+		try:
+			self.store.update_model(key, date, stock_records, seq_len=seq_len,
+									extra_meta=extra_meta)
+		except Exception as exc:
+			self._term_write(f"[ERROR] 实盘结果保存失败: {exc}", "fail")
+			self._term_title_var.set("终端输出 — 保存失败")
+			self.status_var.set(f"实盘结果保存失败: {exc}")
+			show_alert(self.app.root, "保存失败", str(exc), level="error")
+			return
 		self._term_write(f"[OK] 模型 {model_key} 实盘数据已更新。日期: {date_disp}，股票数: {len(stock_records)}", "ok")
 		self._term_title_var.set("终端输出 — 更新完成")
-		self.store.update_model(key, date, stock_records, seq_len=seq_len,
-								extra_meta=extra_meta)
 		# Reload all caches so indexes / meta reflect the new data.
 		self.data.reload_all()
 		series, _, version = model_key.partition(":")
