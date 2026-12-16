@@ -10,7 +10,7 @@ from typing import Optional
 from Lushan.ui.theme import CTkColors, FONT_FAMILY, ThemedCanvas, c
 from Lushan.ui.dialogs import show_alert
 from Lushan.ui.stock_picker import open_stock_picker_dialog
-from Lushan.ui.helpers import bind_resize_redraw, bind_wheel, wheel_units
+from Lushan.ui.helpers import bind_resize_redraw, bind_wheel, wheel_units, daily_change_display
 from AshareData.utils.log_util import get_logger
 
 logger = get_logger("Lushan.live_detail.stock_list")
@@ -23,6 +23,9 @@ class StockListMixin:
 		left = ctk.CTkFrame(self._paned, fg_color=CTkColors.CARD_BG)
 		self._paned.add(left, width=300, minsize=240)
 
+		self._daily_list_caption = ctk.CTkLabel(left, text="股票 / 当日涨幅", text_color=CTkColors.MUTED,
+			font=(FONT_FAMILY, 11))
+		self._daily_list_caption.pack(fill="x", padx=10, pady=(6, 4))
 		# Canvas-based stock list.
 		list_frame = ctk.CTkFrame(left, fg_color=CTkColors.CARD_BG)
 		list_frame.pack(fill=BOTH, expand=True)
@@ -36,6 +39,8 @@ class StockListMixin:
 		self._stock_scroll.pack(side=RIGHT, fill=Y)
 
 		self._stock_canvas.bind("<Button-1>", self._on_stock_click)
+		self._stock_canvas.bind("<Button-3>", self._on_stock_right_click)
+		self._stock_canvas.bind("<Control-a>", self._select_all_stocks)
 		self._stock_canvas.bind("<Motion>", self._on_stock_hover)
 		self._stock_canvas.bind("<Leave>", self._on_stock_leave)
 		self._hover_idx = -1
@@ -44,6 +49,8 @@ class StockListMixin:
 
 	def _populate_stock_list(self):
 		stocks = self.store.stock_records(self.model_key)
+		self._daily_list_caption.configure(text=f"当日涨幅 · {self._last_date}" +
+			(" · 14:30" if self._c1430 and self.data.is_intraday_date(self._last_date) else " · 收盘"))
 
 		# Build a lookup: pure code → store record for quick access.
 		code_to_rec: dict[str, dict] = {}
@@ -68,6 +75,7 @@ class StockListMixin:
 				"code": code,
 				"name": self.data.stock_code_to_name(code) or rec.get("name", "") or "",
 				"terminal_return": terminal_ret,
+				"day_change": self.data.get_day_change(code, self._last_date, c1430=self._c1430),
 				"nav": float(rec.get("nav", 1.0)),
 				"trade_count": int(rec.get("trade_count", 0)),
 				"last_action": rec.get("last_action", "observe"),
@@ -77,6 +85,7 @@ class StockListMixin:
 				"prob_observe": probs.get("observe", 0.0),
 			})
 
+		self._multi_stock_codes.intersection_update(ordered_codes)
 		# Sync the sort dropdown to match the inherited outer sort.
 		self._sync_sort_dropdown()
 
@@ -123,6 +132,9 @@ class StockListMixin:
 
 	def _sync_sort_dropdown(self):
 		"""Sync the sort dropdown text to match the current sort column/direction."""
+		if getattr(self, "_preserve_list_order", False):
+			self._sort_var.set(self._list_order_label)
+			return
 		reverse_map = {
 			("terminal_return", True): "总收益率↓", ("terminal_return", False): "总收益率↑",
 			("nav", True): "净值↓", ("nav", False): "净值↑",
@@ -153,6 +165,8 @@ class StockListMixin:
 		self._sort_reverse = reverse
 
 	def _on_sort_changed(self, _value=None):
+		if getattr(self, "_preserve_list_order", False):
+			return
 		self._apply_sort_to_stock_list()
 		self._draw_stock_list()
 
@@ -167,7 +181,7 @@ class StockListMixin:
 			return
 		self._stock_canvas.delete("all")
 		rows = self._get_filtered_rows()
-		self._stock_count_var.set(f"{len(rows)}只")
+		self._stock_count_var.set(f"{len(rows)}只 · 已选 {len(self._selected_stock_codes())}只")
 		if not rows:
 			self._stock_canvas.configure(scrollregion=(0, 0, 0, 0))
 			return
@@ -189,30 +203,31 @@ class StockListMixin:
 		for idx in range(first_visible, last_visible):
 			row = rows[idx]
 			y = idx * row_h
-			bg = c(CTkColors.ACCENT) if idx == self._selected_idx else (
+			bg = c(("#dceefa", "#193b58")) if row["code"] in self._multi_stock_codes else (
 				c(CTkColors.ROW_HOVER) if idx == self._hover_idx else (
 					c(CTkColors.CARD_ALT_BG) if idx % 2 == 0 else c(CTkColors.CARD_BG))
 			)
-			self._stock_canvas.create_rectangle(0, y, 280, y + row_h, fill=bg, outline="")
+			self._stock_canvas.create_rectangle(0, y, 280, y + row_h, fill=bg,
+				outline=c(CTkColors.ACCENT_TEXT) if row["code"] == self._selected_code else "", width=1)
 
 			code = row["code"]
 			name = row["name"]
-			ret = row["terminal_return"]
-			ret_text = f"{ret * 100:+.2f}%"
-			# Red/green keeps color even when selected.
-			ret_fg = c(CTkColors.DANGER) if ret > 0 else (c(CTkColors.SUCCESS) if ret < 0 else c(CTkColors.MUTED))
+			ret_text, ret_color = daily_change_display(row.get("day_change"))
+			ret_fg = c(ret_color)
 			if idx == self._selected_idx:
-				name_fg = c(CTkColors.BTN_PRIMARY_TEXT)
-				code_fg = c(CTkColors.BTN_PRIMARY_TEXT)
+				name_fg = c(CTkColors.TEXT)
+				code_fg = c(CTkColors.MUTED)
 			else:
 				name_fg = c(CTkColors.TEXT)
 				code_fg = c(CTkColors.MUTED)
 
+			self._stock_canvas.create_text(12, y + 20, text="☑" if code in self._multi_stock_codes else "☐",
+				fill=c(CTkColors.ACCENT_TEXT), font=(FONT_FAMILY, 13))
 			self._stock_canvas.create_text(
-				10, y + 12, anchor="w", text=name,
+				30, y + 12, anchor="w", text=name,
 				fill=name_fg, font=(FONT_FAMILY, 11, "bold"))
 			self._stock_canvas.create_text(
-				10, y + 28, anchor="w", text=code,
+				30, y + 28, anchor="w", text=code,
 				fill=code_fg, font=(FONT_FAMILY, 8))
 			self._stock_canvas.create_text(
 				270, y + 18, anchor="e", text=ret_text,
@@ -220,26 +235,61 @@ class StockListMixin:
 			self._stock_canvas.create_line(0, y + row_h, 280, y + row_h, fill=c(CTkColors.BORDER_SOFT))
 
 	def _on_stock_click(self, event):
+		self._stock_canvas.focus_set()
 		rows = self._get_filtered_rows()
-		if not rows:
+		idx = int(self._stock_canvas.canvasy(event.y) // 44)
+		if not 0 <= idx < len(rows):
 			return
-		row_h = 44
-		try:
-			sr = self._stock_canvas.cget("scrollregion")
-			sr_h = float(sr.split()[3]) if sr else 0
-		except Exception:
-			sr_h = 0
-		canvas_h = self._stock_canvas.winfo_height()
-		if sr_h > 0 and canvas_h > 0:
-			frac = self._stock_canvas.yview()[0]
-			y = frac * sr_h + event.y
+		code = rows[idx]['code']
+		shift, toggle = bool(event.state & 1), bool(event.state & 4) or event.x < 26
+		if shift and self._stock_select_anchor in [r['code'] for r in rows]:
+			anchor = next(i for i, r in enumerate(rows) if r['code'] == self._stock_select_anchor)
+			self._multi_stock_codes.update(r['code'] for r in rows[min(anchor, idx):max(anchor, idx)+1])
+		elif toggle:
+			if code in self._multi_stock_codes:
+				self._multi_stock_codes.remove(code)
+			else:
+				self._multi_stock_codes.add(code)
 		else:
-			y = event.y
-		idx = int(y // row_h)
-		if 0 <= idx < len(rows):
+			self._multi_stock_codes = {code}
 			self._selected_idx = idx
-			self._draw_stock_list(center_selected=False)
-			self._select_stock(rows[idx]["code"])
+			self._select_stock(code)
+		if not shift:
+			self._stock_select_anchor = code
+		self._draw_stock_list()
+
+	def _selected_stock_codes(self):
+		return [row['code'] for row in self._get_filtered_rows() if row['code'] in self._multi_stock_codes]
+
+	def _select_all_stocks(self, _event=None):
+		codes = {row['code'] for row in self._get_filtered_rows()}
+		self._multi_stock_codes = set() if self._multi_stock_codes == codes else codes
+		self._draw_stock_list()
+		return "break"
+
+	def _on_stock_right_click(self, event):
+		rows = self._get_filtered_rows()
+		idx = int(self._stock_canvas.canvasy(event.y) // 44)
+		if not 0 <= idx < len(rows):
+			return
+		code = rows[idx]['code']
+		if code not in self._multi_stock_codes:
+			self._multi_stock_codes = {code}
+			self._stock_select_anchor = code
+		self._draw_stock_list()
+		codes = self._selected_stock_codes()
+		from Lushan.ui.stock_actions import show_stock_actions
+		live = getattr(self.app, "live_tab", None)
+		show_stock_actions(self._stock_canvas, event, app=self.app, codes=codes,
+			open_view=self.show_stock_view, generate=lambda selected, force, kind="opportunity": self.start_stock_reports(selected, force=force, stock_kind=kind),
+			model_key=self.model_key, market_parent=self.parent,
+			select_all=lambda: self.set_stock_selection(True), clear_selection=lambda: self.set_stock_selection(False),
+			watch_changed=getattr(live, "_watchlists_changed", None))
+
+	def set_stock_selection(self, selected):
+		self._multi_stock_codes = {row['code'] for row in self._get_filtered_rows()} if selected else set()
+		self._stock_select_anchor = None
+		self._draw_stock_list()
 
 	def _on_stock_hover(self, event):
 		"""行悬停高亮：只在进入新行时重绘。"""

@@ -7,6 +7,7 @@ import sys
 import threading
 
 from Lushan.data.live_config import LIVE_MODE_FLAT
+from Lushan.data.other_config import device_label
 from Lushan.ui.dialogs import (
 	show_alert, ask_date_range, ask_yes_no)
 from AshareData.utils.log_util import get_logger
@@ -106,7 +107,11 @@ class LivePredictMixin:
 		if default_start > default_end:
 			default_start = default_end
 
+		_machine = getattr(self.app, "machine", None)
+		dev = getattr(_machine, "device", "") if _machine is not None else ""
 		msg = f"模型: {model_key}"
+		if dev:
+			msg += f"\nGPU: {device_label(dev)}"
 		if c1430:
 			msg += f"\n口径: 14:30 快照（最新可用日期 {end_ref}；日期标注 1430）"
 		msg += (f"\n模式: {self._live_mode}（每天空仓起始、不承接前日；收益/净值不计）" if flat
@@ -191,7 +196,8 @@ class LivePredictMixin:
 		if not self._term_visible:
 			self._toggle_terminal()
 		self._term_title_var.set("终端输出 — 实盘预测")
-		self._term_write(f"模型: {model_key}  区间: {start_date} ~ {end_date}", "header")
+		_dev_txt = f"  GPU: {device_label(dev)}" if dev else ""
+		self._term_write(f"模型: {model_key}  区间: {start_date} ~ {end_date}{_dev_txt}", "header")
 		self._term_write("正在加载模型…", "step")
 		self.status_var.set("正在加载模型…")
 		self.app.root.update_idletasks()

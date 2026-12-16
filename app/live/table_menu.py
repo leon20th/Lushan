@@ -40,31 +40,30 @@ class LiveTableMenuMixin:
 		cat_label = self._cat_label_for(self._active_category,
 			self._watchlist.get(self._active_category).get("name", "") if self._is_custom_watchlist_active() else "")
 
-		menu = tk.Menu(self._data_canvas, tearoff=0,
-					   bg=c(CTkColors.CARD_BG), fg=c(CTkColors.TEXT),
-					   activebackground=c(CTkColors.ACCENT),
-					   activeforeground=c(CTkColors.BTN_PRIMARY_TEXT),
-					   font=(FONT_FAMILY, 12), relief="flat")
+		from Lushan.ui.stock_actions import show_stock_actions
+		show_stock_actions(self._data_canvas, event, app=self.app, codes=codes,
+			open_view=self._ctx_open_stock_view, generate=self._ctx_generate_reports,
+			model_key=self._record_key(), market_parent=self.parent,
+			select_all=lambda: self.set_stock_selection(True), clear_selection=lambda: self.set_stock_selection(False),
+			watch_changed=self._watchlists_changed,
+			extra_actions=[(f"导出整个分类到同花顺 · {cat_label}", self._sync_current_category_to_ths)])
+
+	def _watchlists_changed(self):
+		self._refresh_sidebar_categories()
+		self._apply_category_and_redraw()
+
+	def _ctx_open_stock_view(self, codes, tab):
+		if not codes:
+			return
+		self._open_detail_for_stock(codes[0], selected_codes=codes if len(codes) > 1 else None)
+		if getattr(self, "_detail_view", None):
+			self._detail_view.show_stock_view(codes, tab)
+
+	def _ctx_generate_reports(self, codes, force=None, stock_kind="opportunity"):
 		if codes:
-			count = len(codes)
-			menu.add_command(
-				label=f"查看详情 ({count} 只)",
-				command=lambda: self._ctx_open_detail(codes))
-			menu.add_separator()
-			menu.add_command(
-				label=f"加入自选 ({count} 只)",
-				command=lambda: self._ctx_add_to_watchlist(codes))
-			if self._is_custom_watchlist_active():
-				wl = self._watchlist.get(self._active_category)
-				wl_name = wl["name"] if wl else ""
-				menu.add_command(
-					label=f"从「{wl_name}」删除 ({count} 只)",
-					command=lambda: self._ctx_remove_from_watchlist(codes))
-			menu.add_separator()
-		menu.add_command(
-			label=f"同步到同花顺 — {cat_label}",
-			command=lambda: self._sync_current_category_to_ths())
-		menu.tk_popup(event.x_root, event.y_root)
+			self._ctx_open_stock_view(codes, "报告")
+			if getattr(self, "_detail_view", None):
+				self._detail_view.start_stock_reports(codes, force=force, stock_kind=stock_kind)
 
 	def _get_selected_stock_codes(self) -> list[str]:
 		"""Return the stock codes of all currently selected rows."""
@@ -158,6 +157,7 @@ class LiveTableMenuMixin:
 			self._watchlist.add_codes(wl_selected[0], codes)
 			wl = self._watchlist.get(wl_selected[0])
 			dialog.destroy()
+			self._refresh_sidebar_categories()
 			show_alert(self.app.root, "加入自选",
 				f"已加入「{wl['name']}」，共 {len(codes)} 只股票", level="info")
 

@@ -1,60 +1,63 @@
-#!/usr/bin/env python3
-# -*- coding: utf-8 -*-
-"""题材池快讯：财联社快讯库按题材关键词聚合 → 池级整体催化流（政策/产业/盘面级）。
+"""财联社与东财快讯，按最新有数据的自然日回溯，同文去重。"""
 
-数据源 = AshareData/dataset/scrap_data/news_cls/YYYY-MM-DD.json（每日快讯，
-title/brief/content/subjects/plate_list）；命中 = 标签（subjects/plate_list）含关键词
-优先，其次正文含关键词。纯展示级聚合，零特征改动。
-"""
-import glob
 import json
-import os
+from datetime import date, timedelta
+from pathlib import Path
 
-NEWS_DIR = "/home/leon/TradingMan/AshareData/dataset/scrap_data/news_cls"
+from AshareData.datautils.event_model import signature
+from Lushan.data.event_insights import annotate
+from Lushan.data.theme_report import DATASET
+
+NEWS_DIR = DATASET / "scrap_data/news_cls"
 
 
 def pool_news(keywords, n_days: int = 7, limit: int = 60) -> list:
-    """最近 n_days 个自然日快讯中命中关键词的条目（日期倒序，同文去重）。
-
-    返回 [{date, tags, text, hit}]，hit='tag'|'text'；keywords 空 → []。
-    """
     kws = [str(k) for k in (keywords or []) if len(str(k)) >= 2]
-    if not kws:
+    if not kws or n_days < 1:
         return []
-    files = sorted(glob.glob(f"{NEWS_DIR}/*.json"))[-n_days:]
-    out = []
-    for f in files:
-        day = os.path.basename(f)[:10]
-        try:
-            items = json.load(open(f, encoding="utf-8"))
-        except Exception:
-            continue
-        for it in items:
-            if not isinstance(it, dict):
+    folders = [(Path(NEWS_DIR), "财联社"), (Path(NEWS_DIR).parent / "news_em724", "东财")]
+    last = max((p.stem for folder, _ in folders for p in folder.glob("20??-??-??.json")), default="")
+    if not last:
+        return []
+    out, seen = [], set()
+    for i in range(n_days):
+        day = (date.fromisoformat(last) - timedelta(days=i)).isoformat()
+        daily = []
+        for folder, source in folders:
+            try:
+                items = json.loads((folder / f"{day}.json").read_bytes())
+            except (OSError, ValueError):
                 continue
-            subj, plate = it.get("subjects") or [], it.get("plate_list") or []
-            if isinstance(subj, str):
-                subj = [subj]
-            if isinstance(plate, str):
-                plate = [plate]
-            tags = [str(t) for t in list(subj) + list(plate)]
-            body = f"{it.get('title') or ''}{it.get('brief') or it.get('content') or ''}"
-            hit = None
-            if any(k in t for t in tags for k in kws):
-                hit = "tag"
-            elif any(k in body for k in kws):
-                hit = "text"
-            if not hit:
+            if not isinstance(items, list):
                 continue
-            out.append({"date": day, "tags": tags[:4],
-                        "text": " ".join(body.split())[:220], "hit": hit})
-    out.sort(key=lambda r: 0 if r["hit"] == "tag" else 1)      # 标签命中优先（稳定排序）
-    out.sort(key=lambda r: r["date"], reverse=True)            # 再按日期倒序
-    seen, ded = set(), []
-    for r in out:
-        key = r["text"][:60]
-        if key in seen:
-            continue
-        seen.add(key)
-        ded.append(r)
-    return ded[:limit]
+            for it in items:
+                if not isinstance(it, dict):
+                    continue
+                tags = []
+                for field in ("subjects", "plate_list"):
+                    values = it.get(field) or []
+                    tags.extend([values] if isinstance(values, str) else map(str, values))
+                title = it.get("title") or ""
+                text = it.get("content") or it.get("summary") or it.get("brief") or ""
+                body = text if title in text else title + " " + text
+                tagged = any(k in t for k in kws for t in tags)
+                if not tagged and not any(k in body for k in kws):
+                    continue
+                key = signature(text or title)
+                if not key or key in seen:
+                    continue
+                seen.add(key)
+                daily.append(
+                    dict(
+                        date=day,
+                        tags=[source] + tags[:3],
+                        text=" ".join(body.split())[:220],
+                        hit="tag" if tagged else "text",
+                    )
+                )
+        out.extend(sorted(daily, key=lambda r: r["hit"] != "tag"))
+        if len(out) >= limit:
+            break
+    rows = out[:limit]
+    annotate(rows, [])
+    return rows

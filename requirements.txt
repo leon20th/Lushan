@@ -11,6 +11,10 @@ jieba>=0.42
 #
 # 高频 JSON（历史 / 缓存读写）
 orjson>=3.9
+# 题材分析报告：读取巨潮业绩公告 PDF 原文
+pymupdf>=1.24
+# 研报原生阅读视图：Markdown 结构与表格解析
+markdown-it-py>=3.0
 #
 # 模型推理链（Lushan → RegimeFramework/regime_models/.../predict_ppo_general）在导入期即需要：
 #   scikit-learn —— train.py 的 roc_auc_score（被该包 __init__ 连带导入）

@@ -23,13 +23,15 @@ def _smooth_line(x, y):
 	from scipy.interpolate import PchipInterpolator
 	x = np.asarray(x, dtype=float)
 	y = np.asarray(y, dtype=float)
+	if not np.isfinite(x).all() or not np.isfinite(y).all():
+		return x, y  # 缺失成交额保留断点，不能插值伪造
 	if len(x) < 3:
 		return x, y
 	xx = np.linspace(x.min(), x.max(), max(200, len(x) * 20))
 	return xx, PchipInterpolator(x, y)(xx)
 
 class LeaderChart:
-	"""龙头面板：池内 top3 龙头的 60 日龙头值（vp15 排名分位%）波形。"""
+	"""龙头面板：池内 top3 龙头的 60 日具体名次波形。"""
 
 	def __init__(self, parent):
 		configure_matplotlib_fonts()
@@ -65,20 +67,25 @@ class LeaderChart:
 		self.canvas.draw_idle()
 
 	def plot(self, curves, dates, title=""):
-		"""curves: [(label, y分位% ndarray, color)]；dates: 日期串列表。"""
+		"""curves: [(label, y名次 ndarray, color)]；dates: 日期串列表。"""
 		th = self._theme()
 		self.ax.clear()
 		self._apply_style()
 		for label, y, color in curves:
 			self.ax.plot(range(len(y)), y, lw=2.4, alpha=0.95, solid_capstyle="round",
 							 color=color, label=label)
-		self.ax.set_ylim(-2, 103)
+		self.ax.set_yscale("log")
+		self.ax.set_ylim(10000, 1)
+		self.ax.set_yticks([1, 3, 10, 30, 100, 300, 1000, 3000, 10000])
+		self.ax.set_yticklabels(["1", "3", "10", "30", "100", "300", "1,000", "3,000", "10,000"])
+		self.ax.minorticks_off()
+		self.ax.set_ylabel("全市场名次 · 越靠上越强（固定对数刻度）", color=th.get("text", "#c0ccdf"))
 		n = len(dates) if dates else 0
 		if n:
 			ticks = np.linspace(0, n - 1, min(6, n)).astype(int)
 			self.ax.set_xticks(ticks)
 			self.ax.set_xticklabels([str(dates[i])[-5:] for i in ticks], fontsize=10)
-		self.ax.axhline(95, color=th.get("ma5", "#eab308"), lw=1, ls="--", alpha=0.5)
+		self.ax.axhline(10, color=th.get("ma5", "#eab308"), lw=1, ls="--", alpha=0.5)
 		if curves:
 			self.ax.legend(loc="lower right", fontsize=10, frameon=False,
 							   labelcolor=th.get("text", "#c0ccdf"))
@@ -124,18 +131,18 @@ class LeaderChart:
 		self._markers = []
 		lines = [str(self._dates[i]) if i < len(self._dates) else ""]
 		for label, y, color in self._curves:
-			if i >= len(y):
+			if i >= len(y) or not np.isfinite(y[i]):
 				continue
 			self._markers.append(self.ax.plot(
 				[i], [y[i]], "o", ms=7, color=color,
 				mec=th.get("axes_bg", "#0e1420"), mew=1.6, zorder=12)[0])
-			lines.append(f"{label.rsplit(' ', 1)[0]} {y[i]:.1f}%")
+			lines.append(f"{label.rsplit(' ', 1)[0]} 第 {y[i]:,.0f} 名")
 		if self._tip is not None:
 			self._tip.remove()
 		n = len(self._curves[0][1])
 		flip = i > n * 0.62
 		self._tip = self.ax.annotate(
-			"\n".join(lines), xy=(i, 100.5),
+			"\n".join(lines), xy=(i, 1.15),
 			xytext=(-10 if flip else 10, -6), textcoords="offset points",
 			ha="right" if flip else "left", va="top", fontsize=10,
 			color=th.get("text", "#c0ccdf"),

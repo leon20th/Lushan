@@ -104,12 +104,12 @@ def machine_model_label(model_key: str | None) -> str:
 class InferenceConfig:
 	"""Auto-detected hardware parameters for inference."""
 
-	def __init__(self):
+	def __init__(self, device: Optional[str] = None):
 		import torch
 		self.has_cuda: bool = torch.cuda.is_available()
 		# auto：有 NVIDIA 用 cuda，Apple Silicon 用 mps（M5 实测前向与 CPU 逐位一致、约 2×），否则 cpu
-		self.device: str = pick_device()
-		if self.has_cuda:
+		self.device: str = pick_device(device)
+		if self.has_cuda and self.device.startswith("cuda"):
 			dev_idx = torch.device(self.device).index or 0
 			vram_gb = torch.cuda.get_device_properties(dev_idx).total_memory / (1024 ** 3)
 			# Conservative batch sizes — attention layers scale quadratically.
@@ -139,7 +139,7 @@ class MachineAssistant:
 	def __init__(self, device: Optional[str] = None, model_key: str = DEFAULT_PPO_MODEL_KEY):
 		# device 与 InferenceConfig 同口径（None → 有加速就用）；原先硬编码 "cpu" 会让
 		# _ensure_predictor 另建一份 CPU 预测器，而实盘 rollout 走的是 mps/cuda。
-		self.device = device or pick_device()
+		self.device = pick_device(device)
 		self._model_key = resolve_machine_model_key(model_key)
 		self._predictors: Dict[tuple, Any] = {}
 		self._prediction = None
@@ -152,8 +152,19 @@ class MachineAssistant:
 	@property
 	def inference_config(self) -> InferenceConfig:
 		if self._inference_config is None:
-			self._inference_config = InferenceConfig()
+			self._inference_config = InferenceConfig(self.device)
 		return self._inference_config
+
+	def set_device(self, device: Optional[str] = None) -> str:
+		"""切换推理设备（「其他配置」→ GPU）；清空旧卡 predictor 缓存并释放显存。"""
+		dev = pick_device(device)
+		if dev != self.device:
+			self.device = dev
+			self._inference_config = None
+			self._predictors.clear()
+			release_gpu_cache()
+			logger.info("MachineAssistant device → %s", dev)
+		return self.device
 
 	# ---------- Round lifecycle ----------
 	def reset_for_new_round(self):

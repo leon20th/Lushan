@@ -66,6 +66,16 @@ class ThemePoolData:
 		# 注意代码空间：members/wave 用 6 位码，get_code_list() 是 sh.xxxxxx ⇒ 取后缀对齐。
 		pooled = set(mem.code)
 		self._non_pool = sorted({c.split(".")[-1].zfill(6) for c in get_code_list()} - pooled)
+		self._daily_meta = None
+		from pathlib import Path
+		pointer = Path(HOT) / "v2_daily/current.json"
+		if not pointer.exists():
+			raise RuntimeError("缺少 v2_daily 每日题材特征，请先运行题材特征更新")
+		self._daily_meta = json.loads(pointer.read_text())
+		if self._daily_meta["last_tdi"] != self.latest_tdi():
+			raise RuntimeError("v2_daily 未覆盖最新交易日，请先更新题材特征")
+		self._state = pd.read_parquet(Path(self._daily_meta["path"]) / "state.parquet")
+		self._amt = pd.read_parquet(Path(self._daily_meta["path"]) / "amount.parquet")
 		self._loaded = True
 
 	# ---- 日期 ----
@@ -131,29 +141,28 @@ class ThemePoolData:
 				if e in self._ent.index]
 
 	def leader_top(self, codes, upto, n=3, lookback=60):
-		"""池内当日 top3 龙头（vp15 龙头值=排名分位）及 60 日波形序列。
-		返回 (rows, ser, dates)：rows=[(code, score, rank)]，ser={code: 分位% 数组}。"""
-		if self._vp15 is None:
-			self._vp15 = pd.read_parquet(
+		"""当日市场名次最靠前的成员，历史序列按统一交易日补缺值。"""
+		if self._vp15 is None or getattr(self, "_vp15_window", (upto, lookback)) != (upto, lookback):
+			from Lushan.data.leader_rank import market_ranks
+			self._vp15 = market_ranks(pd.read_parquet(
 				f"{B}/vp15_rank.parquet",
-				columns=["date", "code", "trade_date_idx", "vp15_score", "vp15_rank",
-						  "vp15_up", "vp15_down"])
+				columns=["date", "code", "trade_date_idx", "vp15_score", "vp15_rank", "vp15_up", "vp15_down"],
+				filters=[("trade_date_idx", ">=", max(0, int(upto) - lookback + 1)), ("trade_date_idx", "<=", int(upto))]))
+			self._vp15_window = (upto, lookback)
 		v = self._vp15
-		sub = v[v.code.isin(set(codes))]
-		rows = (sub[sub.trade_date_idx == int(upto)]
-				.sort_values("vp15_rank", ascending=False).head(n))
-		t0 = int(upto) - lookback + 1
-		ser, sup, sdn, dates = {}, {}, {}, None
-		for c in rows.code:
-			g = (sub[(sub.code == c) & (sub.trade_date_idx >= t0)
-					 & (sub.trade_date_idx <= int(upto))].sort_values("trade_date_idx"))
-			ser[c] = g.vp15_rank.to_numpy(float) * 100.0  # 主曲线=排名分位%
-			sup[c] = g.vp15_up.to_numpy(float)            # Σ∫上（详情用）
-			sdn[c] = g.vp15_down.to_numpy(float)          # Σ∫下（详情用）
-			if dates is None:
-				dates = [self.date_of(int(t)) for t in g.trade_date_idx]
-		return ([(r.code, float(r.vp15_score), float(r.vp15_rank))
-				 for r in rows.itertuples()], ser, dates, sup, sdn)
+		codes = {str(c).split(".")[-1].zfill(6) for c in codes}
+		sub = v[v.code.isin(codes)]
+		rows = (sub[sub.trade_date_idx == int(upto)].dropna(subset=["market_rank"])
+			.sort_values(["market_rank", "code"]).head(n))
+		days = list(range(max(0, int(upto) - lookback + 1), int(upto) + 1))
+		ser, sup, sdn = {}, {}, {}
+		for code in rows.code:
+			g = sub[sub.code == code].drop_duplicates("trade_date_idx").set_index("trade_date_idx").reindex(days)
+			ser[code] = g.market_rank.to_numpy(float)
+			sup[code] = g.vp15_up.to_numpy(float)
+			sdn[code] = g.vp15_down.to_numpy(float)
+		return ([(r.code, float(r.vp15_score), float(r.market_rank)) for r in rows.itertuples()],
+			ser, [self.date_of(t) for t in days], sup, sdn)
 
 	def wave_pool(self, pool_key, t0, upto):
 		"""波内截至 upto 日的累积池成员（特征口径：primary 事件累计并集）→
@@ -233,7 +242,6 @@ class ThemePoolData:
 			return pd.DataFrame(columns=POS_COLS)
 		pool_key = int(pool_key)
 		if pool_key not in self._pos_cache:
-			df = pd.read_parquet(f"{HOT}/stock_theme_pos.parquet", columns=POS_COLS,
-								 filters=[("entity_id", "==", pool_key)])
+			df = pd.read_parquet(f"{self._daily_meta['path']}/positions-{pool_key}.parquet")
 			self._pos_cache[pool_key] = df.sort_values("tdi").reset_index(drop=True)
 		return self._pos_cache[pool_key]

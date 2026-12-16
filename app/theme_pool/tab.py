@@ -8,6 +8,7 @@
 落表，家数归零断波、再起=新波），波状态用特征原值 w_age/w_peak/w_ratio/w_decay/w_retain/
 w_newshare——与训练特征 F 链同源。工具栏支持选模型 + 详细配置（fee 等）、筛选池子、筛选股票。"""
 import threading
+import time
 from pathlib import Path
 
 import numpy as np
@@ -25,6 +26,7 @@ from Lushan.app.theme_pool.data import ThemePoolData, MCOLS, NON_POOL
 from AshareData.utils.exchanges_utils.stock_utils import stock_code_to_name
 from Lushan.app.theme_pool.chart import PoolCycleChart, LeaderChart
 from Lushan.app.theme_pool.news import pool_news
+from Lushan.app.theme_pool.research import ThemeResearchMixin
 from Lushan.ui.stock_table import StockTable
 
 
@@ -47,8 +49,8 @@ LEADER_COLORS = ["#22d3ee", "#a855f7", "#ef4444"]
 INFO_CAPS = {"date": "日期", "wave": "波", "phase": "阶段", "age": "波龄",
 			 "rel": "峰值", "decay": "衰竭", "life": "生命周期", "strength": "波强度",
 			 "nnow": "当日家数", "peak": "峰值家数", "pool": "池", "retain": "留存",
-			 "newshare": "新血", "comp": "成分"}
-INFO_ROW1 = ("date", "wave", "phase", "age", "rel", "decay", "life")
+			 "newshare": "新血", "comp": "成分", "gap": "静默", "reason": "存续"}
+INFO_ROW1 = ("date", "wave", "phase", "age", "gap", "reason", "life")
 INFO_ROW2 = ("strength", "nnow", "peak", "pool", "retain", "newshare", "comp")
 
 
@@ -60,7 +62,7 @@ def _round_rect(cv, x0, y0, x1, y1, r=10, **kw):
 		smooth=True, **kw)
 
 
-class ThemePoolTab:
+class ThemePoolTab(ThemeResearchMixin):
 	"""题材池 tab。数据层 ThemePoolData + 周期图 PoolCycleChart。"""
 
 	def __init__(self, parent, app):
@@ -98,9 +100,9 @@ class ThemePoolTab:
 		tab_bar = ctk.CTkFrame(right, fg_color=CTkColors.SHELL_BG)
 		tab_bar.pack(fill=X, padx=6, pady=(6, 0))
 		self._tab_btns = {}
-		for key, label in (("list", "股票列表"), ("wave", "曲线波形"), ("leader", "龙头"), ("news", "快讯")):
+		for key, label in (("list", "股票列表"), ("wave", "曲线波形"), ("leader", "龙头"), ("news", "快讯"), ("report", "分析报告")):
 			btn = ctk.CTkButton(
-				tab_bar, text=label, width=112, height=32, corner_radius=16,
+				tab_bar, text=label, width=96, height=32, corner_radius=16,
 				border_width=0, font=(FONT_FAMILY, 13, "bold"),
 				command=lambda k=key: self._switch_view(k))
 			btn.pack(side=LEFT, padx=(0, 8))
@@ -111,6 +113,7 @@ class ThemePoolTab:
 		self._panel_wave = ctk.CTkFrame(right, fg_color=CTkColors.CHART_WRAP_BG)
 		self._panel_leader = ctk.CTkFrame(right, fg_color=CTkColors.CARD_BG)
 		self._panel_news = ctk.CTkFrame(right, fg_color=CTkColors.CARD_BG)
+		self._panel_report = ctk.CTkFrame(right, fg_color=CTkColors.CARD_BG)
 
 		# 波形面板：波状态 HUD（标签+值对齐分组）+ 周期图（占满）
 		info_frame = ctk.CTkFrame(self._panel_wave, fg_color=CTkColors.CARD_BG, height=58)
@@ -140,10 +143,16 @@ class ThemePoolTab:
 		self.chart = PoolCycleChart(self.chart_wrap, on_hover=self._show_tdi)
 
 		# 股票列表面板（实盘表风格：右键菜单/双击详情）
-		self._stock_table = StockTable(self._panel_list, on_double_click=self._open_stock_detail, on_right_click=self._on_stock_right_click)
+		research_bar = ctk.CTkFrame(self._panel_list, fg_color="transparent")
+		research_bar.pack(fill=X, padx=12, pady=8)
+		ctk.CTkLabel(research_bar, text="勾选 / Ctrl / Shift 多选 · 右键生成交易机会 / 更新基本面",
+			font=(FONT_FAMILY, 12), text_color=CTkColors.MUTED).pack(side=LEFT, padx=12)
+		self._stock_table = StockTable(self._panel_list, on_double_click=self._open_stock_detail,
+			on_right_click=self._on_stock_right_click, selection_column=True)
 
 		# 快讯面板（池级整体催化流）
 		self._build_news_panel(self._panel_news)
+		self._build_report_panel(self._panel_report)
 
 		# 龙头面板：当日 top3 龙头（vp15）+ 60 日龙头值波形
 		lhead = ctk.CTkFrame(self._panel_leader, fg_color=CTkColors.CARD_BG)
@@ -153,37 +162,16 @@ class ThemePoolTab:
 		self._leader_sub = ctk.CTkLabel(lhead, text="", fg_color=CTkColors.CARD_BG,
 										 text_color=CTkColors.MUTED, font=(FONT_FAMILY, 14))
 		self._leader_sub.pack(side=LEFT, padx=(12, 0))
-		# 列头 + 三条对齐卡片行（序号/名称/代码/龙头值/积分 固定列宽）
-		lcap = ctk.CTkFrame(self._panel_leader, fg_color=CTkColors.CARD_BG)
-		lcap.pack(fill=X, padx=8, pady=(4, 0))
-		ctk.CTkLabel(lcap, text="", width=44, fg_color=CTkColors.CARD_BG).pack(side=LEFT)
-		for txt, w, anc in (("名称", 134, "w"), ("代码", 86, "w"),
-							 ("龙头值", 120, "e"), ("上∫/下∫", 120, "e")):
-			ctk.CTkLabel(lcap, text=txt, width=w, anchor=anc, fg_color=CTkColors.CARD_BG,
-						 text_color=CTkColors.MUTED, font=(FONT_FAMILY, 12)).pack(
-				side=LEFT, padx=(0, 10))
-		self._leader_rows = []
+		from Lushan.app.theme_pool.leader_card import LeaderCard
+		cards = ctk.CTkFrame(self._panel_leader, fg_color="transparent")
+		cards.pack(fill=X, padx=8, pady=(8, 2))
+		self._leader_cards, self._leader_codes = [], []
+		self._leader_rating_signature = None
 		for i in range(3):
-			row = ctk.CTkFrame(self._panel_leader, fg_color=CTkColors.CARD_ALT_BG,
-								 corner_radius=10, height=36)
-			row.pack(fill=X, padx=8, pady=2)
-			row.pack_propagate(False)
-			ctk.CTkLabel(row, text=str(i + 1), width=24, height=22, corner_radius=11,
-						 fg_color=LEADER_COLORS[i], text_color=CTkColors.BTN_ACCENT_TEXT,
-						 font=(FONT_FAMILY, 12, "bold")).pack(side=LEFT, padx=(10, 10), pady=7)
-			name = ctk.CTkLabel(row, text="", width=134, anchor="w", fg_color="transparent",
-							 text_color=CTkColors.TEXT, font=(FONT_FAMILY, 14, "bold"))
-			name.pack(side=LEFT, padx=(0, 10))
-			code = ctk.CTkLabel(row, text="", width=86, anchor="w", fg_color="transparent",
-							 text_color=CTkColors.MUTED, font=(FONT_FAMILY, 13))
-			code.pack(side=LEFT, padx=(0, 10))
-			rank = ctk.CTkLabel(row, text="", width=120, anchor="e", fg_color="transparent",
-							  text_color=CTkColors.ACCENT_TEXT, font=(FONT_FAMILY, 14, "bold"))
-			rank.pack(side=LEFT, padx=(0, 10))
-			score = ctk.CTkLabel(row, text="", width=120, anchor="e", fg_color="transparent",
-							   text_color=CTkColors.MUTED, font=(FONT_FAMILY, 13))
-			score.pack(side=LEFT, padx=(0, 12))
-			self._leader_rows.append((name, code, rank, score))
+			cards.grid_columnconfigure(i, weight=1, uniform="leader")
+			card = LeaderCard(cards, i, LEADER_COLORS[i], lambda index=i: self._open_leader_detail(index))
+			card.grid(row=0, column=i, sticky="nsew", padx=4)
+			self._leader_cards.append(card)
 		self._leader_hint = ctk.CTkLabel(self._panel_leader, text="",
 										  fg_color=CTkColors.CARD_BG, text_color=CTkColors.MUTED,
 										  font=(FONT_FAMILY, 14))
@@ -201,9 +189,13 @@ class ThemePoolTab:
 		self._sidebar_w = 236
 		frame = ctk.CTkFrame(parent, fg_color=CTkColors.TOPBAR_BG, width=self._sidebar_w)
 		parent.add(frame, width=self._sidebar_w, minsize=180, sticky="nsew")
-		ctk.CTkLabel(
-			frame, text="题材池", fg_color=CTkColors.TOPBAR_BG,
-			text_color=CTkColors.MUTED, font=(FONT_FAMILY, 11)).pack(anchor="w", padx=12, pady=(8, 2))
+		header = ctk.CTkFrame(frame, fg_color="transparent")
+		header.pack(fill=X, padx=10, pady=(8, 2))
+		ctk.CTkLabel(header, text="题材池 · 前三平均名次 / 评级", text_color=CTkColors.MUTED,
+			font=(FONT_FAMILY, 11)).pack(side=LEFT)
+		self._pool_grades = {}
+		self._grade_cache = {}
+		self._grade_poll_at = 0
 		self._pool_canvas = ThemedCanvas(frame, theme_key="TOPBAR_BG", highlightthickness=0)
 		scroll = ctk.CTkScrollbar(frame, orientation="vertical",
 								  command=self._pool_canvas.yview)
@@ -212,11 +204,41 @@ class ThemePoolTab:
 		scroll.pack(side=RIGHT, fill=Y)
 		bind_wheel(self._pool_canvas, self._on_wheel)
 		self._pool_canvas.bind("<Button-1>", self._on_pool_click)
+		self._pool_canvas.bind("<Button-3>", self._open_report_operations)
 		self._pool_canvas.bind("<Motion>", self._on_pool_hover)
 		self._pool_canvas.bind("<Leave>", self._on_pool_leave)
 		self._hover_pool_key = None
 		self._rows = []
 		register_theme_callback(self._redraw_pool_list)
+
+	def _open_report_operations(self, event=None):
+		self._switch_view("report")
+		self._research_panel._open_menu()
+
+	def _refresh_pool_grades(self):
+		if time.monotonic() < self._grade_poll_at:
+			return
+		self._grade_poll_at = time.monotonic() + 4
+		from Lushan.app.theme_pool.report_content import diagnostic_summary
+		archive = self._research_panel.archive
+		model = self._research_context(False)["model_key"]
+		grades, seen = {}, set()
+		for entry in archive.list(kind="theme", model_key=model):
+			key = entry["pool_key"]
+			if key in seen:
+				continue
+			seen.add(key)
+			path = entry["json_path"]
+			if path not in self._grade_cache:
+				report = archive.read(entry) or {}
+				self._grade_cache[path] = diagnostic_summary(report.get("body") or "")["grade"]
+			grade = self._grade_cache[path]
+			if grade in ("S", "A", "B", "C", "D", "E"):
+				grades[key] = grade
+		if grades != self._pool_grades:
+			self._pool_grades = grades
+			self._redraw_pool_list()
+		self._refresh_leader_ratings()
 
 	def _on_wheel(self, event, horizontal: bool = False):
 		if not horizontal:
@@ -243,23 +265,28 @@ class ThemePoolTab:
 			selected = (key == self._selected_pool)
 			if selected:
 				_round_rect(cv, 6, y0 + 3, w, y1 - 3, 12,
-							fill=tc.get("BTN_PRIMARY_BG", "#2563eb"), outline="")
+							fill=("#193b58" if ctk.get_appearance_mode() == "Dark" else "#dceefa"), outline="")
 			elif key == self._hover_pool_key:
 				_round_rect(cv, 6, y0 + 3, w, y1 - 3, 12,
 							fill=tc.get("ROW_HOVER", "#2a3852"), outline="")
-			name_fill = tc.get("BTN_PRIMARY_TEXT", "#fff") if selected else tc.get("TEXT", "#ddd")
-			cv.create_text(18, (y0 + y1) // 2, anchor="w", text=name[:16],
+			dark = ctk.get_appearance_mode() == "Dark"
+			name_fill = ("#e6f4ff" if dark else "#123d60") if selected else tc.get("TEXT", "#ddd")
+			cv.create_text(18, (y0 + y1) // 2, anchor="w", text=name if len(name) <= 6 else name[:5] + "…",
 						   fill=name_fill,
 						   font=(FONT_FAMILY, 13, "bold" if selected else "normal"))
-			if n_match != n_total:
-				cnt = f"{n_match}/{n_total}"
-			else:
-				_a = self._active.get(key)      # 无筛选：显示当日家数（与排序一致）
-				cnt = str(_a["n_today"]) if _a else str(n_total)
-			cv.create_text(w - 12, (y0 + y1) // 2, anchor="e", text=cnt,
-						   fill=(tc.get("BTN_PRIMARY_TEXT", "#fff") if selected
-								 else tc.get("ACCENT", "#4ea1ff")),
-						   font=(FONT_FAMILY, 12, "bold"))
+			heat = self._active.get(key, {}).get("heat")
+			cnt = "—" if heat is None else f"{heat:.1f}"
+			heat_color = (("#ffb36b" if dark else "#a64c12") if heat is not None and heat <= 10 else
+				("#66d6c4" if dark else "#087968") if heat is not None and heat <= 100 else
+				("#9eb2c9" if dark else "#536a82"))
+			grade = self._pool_grades.get(str(key), "")
+			cv.create_text(w - 40, (y0 + y1) // 2, anchor="e", text=cnt,
+				fill=heat_color, font=(FONT_FAMILY, 12, "bold"))
+			if grade:
+				from Lushan.app.theme_pool.report_reader import GRADE_COLORS
+				colors = GRADE_COLORS[grade]
+				cv.create_text(w - 19, (y0 + y1) // 2, text=grade,
+					fill=colors[1 if dark else 0], font=(FONT_FAMILY, 14, "bold"))
 			self._rows.append((y0, y1, key))
 			y = y1 + 4
 		cv.configure(scrollregion=(0, 0, w + 14, max(y, 1)))
@@ -332,6 +359,20 @@ class ThemePoolTab:
 				t0 = disp[e]
 				named[e] = [(c, stock_code_to_name(c) or c)
 				                    for c, _ in self.data.wave_pool(e, t0, latest)]
+			from Lushan.app.theme_pool.data import B
+			from Lushan.data.leader_rank import market_ranks, top_rank_mean
+			leaders = market_ranks(pd.read_parquet(f"{B}/vp15_rank.parquet",
+				columns=["code", "trade_date_idx", "vp15_score", "vp15_rank"],
+				filters=[("trade_date_idx", "=", int(latest))]))
+			values = {str(r.code).split(".")[-1].zfill(6): float(r.market_rank)
+				for r in leaders.itertuples() if pd.notna(r.market_rank)}
+			for e, members in named.items():
+				ranks = [values[c] for c, _ in members if c in values]
+				active[e]["heat"] = top_rank_mean(ranks)
+				active[e]["leader_count"] = min(3, len(ranks))
+			pools.sort(key=lambda item: (active[item[0]]["heat"] is None,
+				active[item[0]]["heat"] if active[item[0]]["heat"] is not None else float("inf"), item[1]))
+
 			return pools, named, active, latest
 
 		result, err = {}, {}
@@ -363,6 +404,7 @@ class ThemePoolTab:
 		self._redraw_pool_list()
 		self._set_live_rows()
 		self._refresh_news()
+		self._refresh_report()
 		gen = self._load_gen = self._load_gen + 1
 		result, err = {}, {}
 
@@ -434,7 +476,10 @@ class ThemePoolTab:
 		"""右栏三视图切换：股票列表 / 曲线波形 / 快讯（胶囊 tab 高亮）。"""
 		self._view = key
 		panels = {"list": self._panel_list, "wave": self._panel_wave,
-						  "leader": self._panel_leader, "news": self._panel_news}
+						  "leader": self._panel_leader, "news": self._panel_news,
+						  "report": self._panel_report}
+		if key == "report":
+			self._refresh_report()
 		if key == "leader":
 			self._refresh_leader()
 		for k, p in panels.items():
@@ -448,33 +493,75 @@ class ThemePoolTab:
 				fg_color=(CTkColors.ACCENT if on else CTkColors.TAB_BG),
 				text_color=(CTkColors.BTN_PRIMARY_TEXT if on else CTkColors.TEXT),
 				hover_color=(CTkColors.ACCENT_HOVER if on else CTkColors.TAB_INACTIVE_HOVER))
+	def _open_leader_detail(self, index):
+		if index < len(self._leader_codes):
+			self._open_stock_detail(self._leader_codes[index], leader_codes=list(self._leader_codes))
+
 	def _refresh_leader(self):
-		"""龙头面板：池内当日 top3 龙头（vp15 龙头值=排名分位）+ 60 日波形。"""
+		"""龙头面板：池内当日全市场名次前三 + 60 日名次波形。"""
 		named = self._named.get(self._selected_pool, []) if self._selected_pool is not None else []
 		codes = [c for c, _ in named]
 		nm = {c: n for c, n in named}
 		rows, ser, dates, sup, sdn = [], {}, [], {}, {}
 		if codes and self._latest is not None:
 			rows, ser, dates, sup, sdn = self.data.leader_top(codes, int(self._latest), n=3)
-		self._leader_sub.configure(text="vp15 龙头值（排名分位）· 近 60 交易日" if rows else "")
+		self._leader_codes = [row[0] for row in rows]
+		self._leader_sub.configure(text=f"全市场名次 · 前 {len(rows)} 只均值 {sum(r[2] for r in rows) / len(rows):.1f} · 点击股票查看详情" if rows else "")
 		self._leader_hint.configure(
-			text="" if rows else "点左侧题材池查看当日龙头（top3 按 vp15 龙头值）")
-		for i, (name, code, rank, score) in enumerate(self._leader_rows):
+			text="" if rows else "点左侧题材池查看当日龙头（top3 按全市场名次）")
+		market_rows = {str(row['code']).split('.')[-1]: row for row in self._stock_table.rows}
+		for i, card in enumerate(self._leader_cards):
 			if i < len(rows):
-				c, sc, rk = rows[i]
-				name.configure(text=nm.get(c, c))
-				code.configure(text=c)
-				rank.configure(text=f"龙头值 {rk * 100:5.1f}%")
-				_u = sup.get(c, []); _d = sdn.get(c, [])
-				score.configure(text=f"上{_u[-1]:.0f}/下{_d[-1]:.0f}" if len(_u) and len(_d) else "")
+				card.grid()
+				code, sc, rank = rows[i]
+				market = market_rows.get(code, {})
+				up, down = sup.get(code, []), sdn.get(code, [])
+				card.set_stock(code, nm.get(code, code), rank, market.get('_day_change'), market.get('day_status'),
+					up[-1] if len(up) else None, down[-1] if len(down) else None)
 			else:
-				name.configure(text="")
-				code.configure(text="")
-				rank.configure(text="")
-				score.configure(text="")
-		curves = [(f"{nm.get(c, c)} {rk * 100:.1f}%", ser.get(c), LEADER_COLORS[i % 3])
+				card.grid_remove()
+		self._leader_rating_signature = None
+		self._refresh_leader_ratings()
+		from Lushan.data.manager import DataManager
+		dm = DataManager()
+		model = self._research_context(False)['model_key']
+		date = dm.store.dataset_latest_date(model) or self.data.date_of(self._latest) if self._latest is not None else ''
+		intraday = bool(dm.store.model_meta(model).get('c1430')) and dm.is_intraday_date(date)
+		self._leader_hint.configure(text=f"行情 {date} · {'14:30' if intraday else '收盘'} · 评级取当前模型的个股报告；名次 {self.data.date_of(self._latest)} 日线" if rows else '暂无有效龙头')
+		curves = [(f"{nm.get(c, c)} 第{rk:.0f}名", ser.get(c), LEADER_COLORS[i % 3])
 						  for i, (c, sc, rk) in enumerate(rows) if len(ser.get(c, []))]
 		self.leader_chart.plot(curves, dates or [])
+
+	def _refresh_leader_ratings(self):
+		if self._view != "leader" or not getattr(self, '_leader_codes', None):
+			return
+		from datetime import datetime
+		from Lushan.data.theme_report import CN_TZ
+		from Lushan.app.theme_pool.report_content import diagnostic_summary
+		model = self._research_context(False)['model_key']
+		pool = str(self._selected_pool)
+		entries = self._research_panel.archive.list(kind='opportunity', model_key=model)
+		today = datetime.now(CN_TZ).date().isoformat()
+		from Lushan.data.fundamental_research import latest_fundamental
+		basics = [latest_fundamental(self._research_panel.archive, code, today) for code in self._leader_codes]
+		picked = []
+		for code in self._leader_codes:
+			candidates = [e for e in entries if e['stock_code'] == code and e['report_date'] <= today]
+			entry = next((e for e in candidates if e['pool_key'] == pool), None)
+			entry = entry or next((e for e in candidates if e['pool_key'] == 'stock'), None)
+			picked.append(entry)
+		signature = (model, pool, tuple(self._leader_codes), tuple(e['json_path'] if e else None for e in picked), tuple((r or {}).get('markdown_path') for r in basics))
+		if signature == self._leader_rating_signature:
+			return
+		self._leader_rating_signature = signature
+		for card, entry, basic in zip(self._leader_cards, picked, basics):
+			card.set_fundamental_rating(diagnostic_summary(basic.get("body", ""))["grade"] if basic else None, str((basic or {}).get("generated_at", ""))[:10])
+			if entry:
+				report = self._research_panel.archive.read(entry) or {}
+				grade = diagnostic_summary(report.get('body') or '')['grade']
+				card.set_rating(grade, entry['report_date'], entry['pool_key'] == 'stock')
+			else:
+				card.set_rating()
 
 	def _build_news_panel(self, parent):
 		"""池级快讯面板：近 7 日快讯按题材词聚合（政策/产业/盘面整体催化流）。"""
@@ -531,6 +618,12 @@ class ThemePoolTab:
 			ctk.CTkLabel(top, text=it["date"][5:], width=62, corner_radius=8,
 						 fg_color=CTkColors.ACCENT, text_color=CTkColors.BTN_PRIMARY_TEXT,
 						 font=(FONT_FAMILY, 14, "bold")).pack(side=LEFT)
+			ev = it.get("event") or {}
+			if ev.get("confidence", 0) >= .60 and ev["kind"] != "一般":
+				tone = ev["tone"]
+				color = {"偏负面": CTkColors.DANGER, "偏正面": CTkColors.SUCCESS}.get(tone, CTkColors.MUTED)
+				ctk.CTkLabel(top, text=f"{ev['kind']} · {tone}", text_color=color,
+							 font=(FONT_FAMILY, 14, "bold")).pack(side=LEFT, padx=(10, 0))
 			tag_txt = " · ".join(t for t in it["tags"] if t) or ("正文命中" if it["hit"] == "text" else "")
 			if tag_txt:
 				ctk.CTkLabel(top, text=tag_txt[:44], fg_color=CTkColors.CARD_ALT_BG,
@@ -554,7 +647,7 @@ class ThemePoolTab:
 		self._info_msg.configure(text=text)
 		self._info_msg.pack(fill=X, padx=10, pady=8)
 
-	def _open_stock_detail(self, code):
+	def _open_stock_detail(self, code, *, leader_codes=None, selected_codes=None):
 		"""双击个股 → 复用实盘详情页（LiveDetailView，与实盘 tab 同组件）。"""
 		from Lushan.ui.dialogs import show_alert
 		from Lushan.data.manager import DataManager
@@ -566,36 +659,39 @@ class ThemePoolTab:
 			show_alert(self.app.root, "无数据",
 					   "当前没有该模型的实盘数据，详情页需要实盘记录。", level="warn")
 			return
-		self._detail_saved = self._selected_pool
-		# 记住进详情页前的排序，返回时恢复（重建 UI 会丢表状态）。
-		self._detail_saved_sort = (self._stock_table._sort_column, self._stock_table._sort_reverse)
+		pure_code = str(code).split(".")[-1].zfill(6)
+		code = next((key for key in store.stock_records(record_key)
+			if str(key).split(".")[-1].zfill(6) == pure_code), None)
+		if code is None:
+			show_alert(self.app.root, "无数据", "当前模型没有该股票的实盘记录，暂无法打开详情。", level="warn")
+			return
 		from Lushan.ui.theme import current_chart_theme_key
 		from Lushan.app.live_detail import LiveDetailView
+		if selected_codes is not None:
+			filtered_codes = list(selected_codes)
+		elif leader_codes is not None:
+			code_map = {str(key).split(".")[-1].zfill(6): key for key in store.stock_records(record_key)}
+			filtered_codes = [code_map[c] for c in leader_codes if c in code_map]
+		else:
+			filtered_codes = [str(s["code"]) for s in self._stock_table.rows]
+		if code not in filtered_codes:
+			filtered_codes.append(code)
 		self._detail_view = LiveDetailView(
 			self.parent, self.app, store=store, model_key=record_key,
 			chart_theme_key=current_chart_theme_key(),
 			on_back=self._on_detail_back, initial_code=code,
-			filtered_stock_codes=[str(s["code"]) for s in self._stock_table.rows],
+			back_label={"leader": "龙头列表", "list": "题材股票列表", "report": "题材报告"}.get(self._view, "题材池"),
+			research_pool_key=self._selected_pool if self._selected_pool != NON_POOL else None,
+			filtered_stock_codes=filtered_codes,
+			preserve_list_order=leader_codes is not None or selected_codes is not None,
+			list_order_label="所选股票顺序" if selected_codes is not None else "龙头列表顺序",
 			outer_sort_column=self._stock_table._sort_column or "terminal_return",
 			outer_sort_reverse=(True if not self._stock_table._sort_column
 								else bool(self._stock_table._sort_reverse)))
 
 	def _on_detail_back(self):
-		"""详情页返回：LiveDetailView 已清空 parent，重建本 tab 并恢复状态。"""
+		"""保留题材、子标签、过滤、多选、滚动和报告版本。"""
 		self._detail_view = None
-		saved_key = self._detail_saved
-		self._build_ui()
-		self._apply_filters()
-		if saved_key in self._active:
-			self._select_pool(saved_key)
-		elif self._visible:
-			self._select_pool(self._visible[0][0])
-		# 恢复进详情页前的列排序（新表默认序 → 重刷即按保存列重排）。
-		saved_sort = getattr(self, "_detail_saved_sort", None)
-		if saved_sort and saved_sort[0]:
-			self._stock_table._sort_column = saved_sort[0]
-			self._stock_table._sort_reverse = bool(saved_sort[1])
-			self._stock_table._refresh_column_filter()
 
 	def _on_stock_right_click(self, event):
 		"""个股表右键菜单（复用实盘页样式）：查看详情 / 加入自选。"""
@@ -603,18 +699,21 @@ class ThemePoolTab:
 		codes = self._stock_table.selected_codes()
 		if not codes:
 			return
-		menu = tk.Menu(self._stock_table._data_canvas, tearoff=0,
-				   bg=c(CTkColors.CARD_BG), fg=c(CTkColors.TEXT),
-				   activebackground=c(CTkColors.ACCENT),
-				   activeforeground=c(CTkColors.BTN_PRIMARY_TEXT),
-				   font=(FONT_FAMILY, 12), relief="flat")
-		n = len(codes)
-		menu.add_command(label=f"查看详情 ({n} 只)",
-					 command=lambda: self._open_stock_detail(codes[0]))
-		menu.add_separator()
-		menu.add_command(label=f"加入自选 ({n} 只)",
-					 command=lambda: self._ctx_add_watchlist(codes))
-		menu.tk_popup(event.x_root, event.y_root)
+		from Lushan.ui.stock_actions import show_stock_actions
+		show_stock_actions(self._stock_table._data_canvas, event, app=self.app, codes=codes,
+			open_view=self._open_selected_stock_view, generate=self._start_stock_research,
+			model_key=self.app.live_tab._record_key(), market_parent=self.parent,
+			select_all=lambda: self._stock_table.set_stock_selection(True),
+			clear_selection=lambda: self._stock_table.set_stock_selection(False),
+			watch_changed=self._refresh_sidebar_categories)
+
+	def _open_selected_stock_view(self, codes, tab):
+		if not codes:
+			return
+		self._open_stock_detail(codes[0], selected_codes=codes if len(codes) > 1 else None)
+		detail = getattr(self, "_detail_view", None)
+		if detail:
+			detail.show_stock_view(codes, tab)
 
 	def _ctx_add_watchlist(self, codes):
 		"""复用实盘页「加入自选」对话框（LiveTableMenuMixin，本类补齐其宿主接口）。"""
@@ -647,6 +746,7 @@ class ThemePoolTab:
 	def on_model_changed(self):
 		"""实盘页模型/设置变化 → 直接跟随刷新表数据。"""
 		self._set_live_rows()
+		self._refresh_report()
 
 	def _show_tdi(self, tdi):
 		"""悬浮看指日、静止/移出看当天（build 最后交易日）：波状态信息框（表格不随 tdi 变）。"""
@@ -684,6 +784,8 @@ class ThemePoolTab:
 			"date": self.data.date_of(tdi),
 			"wave": f"#{int(r['w_idx']) + 1}（当前）",
 			"phase": phase,
+			"gap": f"{int(r.get('w_gap', 0))} 天",
+			"reason": {"event": "归因事件", "limit_down": "跌停续池", "quiet": "容忍期"}.get(r.get("continuation"), "—"),
 			"age": f"{int(r['w_age'])} 天",
 			"rel": f"{'后' if rel >= 0 else '前'} {abs(rel)} 天",
 			"decay": str(int(r["w_decay"])),

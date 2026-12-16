@@ -14,6 +14,7 @@ from Lushan.data.live_config import (
 from Lushan.data.manager import DataManager
 from Lushan.ui.theme import CTkColors, FONT_FAMILY
 from Lushan.ui.helpers import make_hpaned
+from Lushan.ui.stock_table import DEFAULT_COLS
 from Lushan.ui.dialogs import (
 	show_alert)
 from Lushan.ui.task_runner import TaskRunner
@@ -171,7 +172,7 @@ class LiveTab(LiveSidebarMixin, LiveTableMixin, LiveFiltersMixin, LiveTableMenuM
 		main_area.pack(fill=BOTH, expand=True, pady=(0, 10))
 
 		self._build_sidebar(main_area)
-		self._build_table(main_area)
+		self._build_table(main_area, col_defs=[("__select__", "选择", 64)] + DEFAULT_COLS)
 		self._build_terminal_panel()
 
 		# 题材池子页面（融合进实盘页）：默认隐藏，点顶部「题材池」按钮切换。
@@ -185,6 +186,10 @@ class LiveTab(LiveSidebarMixin, LiveTableMixin, LiveFiltersMixin, LiveTableMenuM
 		"""实盘页子页面切换：table=股票列表 / theme=题材池（自动跟随本页模型设置）。"""
 		if name == self._subview:
 			return
+		from Lushan.ui.navigation import dismiss_action_menu
+		dismiss_action_menu(self.parent)
+		self._close_toolbar_menu()
+		self._close_select_panel()
 		self._subview = name
 		on = name == "theme"
 		self.btn_theme.configure(
@@ -265,6 +270,7 @@ class LiveTab(LiveSidebarMixin, LiveTableMixin, LiveFiltersMixin, LiveTableMenuM
 			("终止行情更新" if self._market_runner.running else "更新行情数据",
 			 self._on_update_market_data_clicked),
 			("选择其他模型", self._open_live_config),
+			("其他配置", self._open_other_config),
 			(None, None),
 			("清空实盘记录", self._on_clear_records_clicked),
 		]
@@ -678,6 +684,21 @@ class LiveTab(LiveSidebarMixin, LiveTableMixin, LiveFiltersMixin, LiveTableMenuM
 		self._populate_treeview()
 		self._refresh_stats_strip()
 
+	def _open_other_config(self):
+		"""应用级「其他配置」：选择任务使用的 GPU（更新实盘 / 更新行情数据等）。"""
+		if getattr(self, "_prediction_running", False) or self._market_runner.running:
+			show_alert(self.app.root, "任务进行中",
+					   "请等待更新实盘 / 行情更新结束后再修改其他配置。", level="warn")
+			return
+		from Lushan.app.live.other_config_dialog import open_other_config_dialog
+		open_other_config_dialog(self.app.root, on_saved=self._on_other_config_saved)
+
+	def _on_other_config_saved(self, choice):
+		from Lushan.data.other_config import describe_choice, resolve_inference_device
+		dev = self.app.machine.set_device(resolve_inference_device(choice))
+		logger.info("其他配置已保存：GPU=%s → %s", choice, dev)
+		self.status_var.set(f"GPU 已切换：{describe_choice(choice)}（当前 {dev}）")
+
 	def _on_refresh_clicked(self):
 		"""Reload all data caches and refresh the table."""
 		self.status_var.set("正在刷新数据…")
@@ -698,7 +719,7 @@ class LiveTab(LiveSidebarMixin, LiveTableMixin, LiveFiltersMixin, LiveTableMenuM
 		return [row["code"] for row in self._table_rows
 				if isinstance(row, dict) and "code" in row]
 
-	def _open_detail_for_stock(self, code: str):
+	def _open_detail_for_stock(self, code: str, *, selected_codes=None):
 		"""Open detail view and select a specific stock."""
 		if not self._current_model_key or not self.store.has_model(self._record_key()):
 			show_alert(self.app.root, "无数据", "当前没有实盘数据，请先更新实盘。", level="warn")
@@ -714,53 +735,15 @@ class LiveTab(LiveSidebarMixin, LiveTableMixin, LiveFiltersMixin, LiveTableMenuM
 			model_key=self._record_key(),
 			chart_theme_key=current_chart_theme_key(),
 			on_back=self._on_detail_back,
+			back_label="质量分列表" if self.__class__.__name__ == "QualityTab" else "实盘列表",
 			initial_code=code,
-			filtered_stock_codes=self._get_current_filtered_stock_codes(),
+			filtered_stock_codes=selected_codes if selected_codes is not None else self._get_current_filtered_stock_codes(),
+			preserve_list_order=selected_codes is not None, list_order_label="所选股票顺序",
 			outer_sort_column=self._sort_column,
 			outer_sort_reverse=self._sort_reverse)
 		self._detail_view = detail
 
 	def _on_detail_back(self):
+		"""来源页面原位保留，返回只释放详情引用。"""
 		self._detail_view = None
-		# LiveDetailView._back() already destroyed all widgets in parent.
-		# Rebuild UI (fast — just tkinter widget creation, no data loading).
-		saved_rows = self._table_rows
-		saved_all_rows = self._all_rows
-		saved_master_rows = self._master_rows
-		saved_widths = self._col_widths
-		saved_page = self._page
-		saved_selected = self._selected_rows
-
-		self._build_ui()
-
-		# Restore table data that _build_table() cleared.
-		self._table_rows = saved_rows
-		self._all_rows = saved_all_rows
-		self._master_rows = saved_master_rows
-		self._col_widths = saved_widths
-		self._page = saved_page
-		self._selected_rows = saved_selected
-
-		# Restore model combo selection (series/version are rebuilt empty).
-		series, _, version = (self._current_model_key or "").partition(":")
-		if series:
-			self.series_var.set(series)
-		if version:
-			self.version_var.set(version)
-		self._refresh_model_list()
-		self._refresh_stats_strip()
-
-		# Restore pagination / scroll position from saved state.
-		if self._saved_table_state:
-			self._page = self._saved_table_state.get("page", self._page)
-			self._selected_rows = set(self._saved_table_state.get("selected_rows", []))
-
-		# Redraw with existing data — no store reload, no width recompute.
-		self._draw_rows()
-		if self._saved_table_state:
-			saved_yview = self._saved_table_state.get("yview")
-			if saved_yview is not None:
-				self._restore_scroll_offset(saved_yview)
-			self._saved_table_state = None
-		self._draw_header()
-		self._refresh_filter_status()
+		self._saved_table_state = None

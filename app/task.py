@@ -230,10 +230,11 @@ class KlineBootCampApp:
 		from Lushan.data.history_store import HistoryStore
 		from Lushan.pipelines.predict import MachineAssistant
 		from Lushan.data.index.limit_reason_store import LimitReasonStore
+		from Lushan.data.other_config import resolve_inference_device
 
 		self.round_data = RoundDataProvider(seq_len=TOTAL_BARS)
 		self.history = HistoryStore(HISTORY_FILE)
-		self.machine = MachineAssistant()
+		self.machine = MachineAssistant(device=resolve_inference_device())
 		self.limit_reason_store = LimitReasonStore()
 
 		self.current_account = self.history.resolve_initial_account()
@@ -332,6 +333,13 @@ class KlineBootCampApp:
 		"""Switch to the named tab (Chrome-style)."""
 		if name == self._current_tab:
 			return
+		from Lushan.ui.navigation import dismiss_action_menu
+		dismiss_action_menu(self.root)
+		for attribute in ("live_tab", "quality_tab"):
+			view = getattr(self, attribute, None)
+			if view is not None:
+				view._close_toolbar_menu()
+				view._close_select_panel()
 		# Unpack old.
 		self._tab_views[self._current_tab].pack_forget()
 		# Deactivate old button.

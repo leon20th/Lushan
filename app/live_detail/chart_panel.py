@@ -30,11 +30,13 @@ class ChartPanelMixin:
 	_BAR_H, _ROW_STEP = 12, 20
 
 	def _build_chart_panel(self):
-		# 右栏整体竖滚（手工 tk.Canvas，避开 CTkScrollableFrame 对子件二次缩放
-		# 压扁 matplotlib 画布）：K 线保持原尺寸比例不变，涨跌停原因面板在下方
-		# 自由展示。
-		outer = ctk.CTkFrame(self._paned, fg_color=CTkColors.CHART_WRAP_BG)
-		self._paned.add(outer, minsize=600)
+		# K线保持手工 Canvas 布局，原因和报告分别放入独立标签页。
+		from Lushan.ui.detail_tabs import DetailTabs
+		self._detail_tabs = DetailTabs(self._paned, command=self._detail_tab_changed)
+		self._paned.add(self._detail_tabs, minsize=600)
+		for title in ("K线", "涨跌停原因", "报告"):
+			self._detail_tabs.add(title)
+		outer = self._detail_tabs.tab("K线")
 		vcanvas = ThemedCanvas(outer, theme_key="CHART_WRAP_BG", highlightthickness=0)
 		scroll = ctk.CTkScrollbar(outer, orientation="vertical", command=vcanvas.yview)
 		vcanvas.configure(yscrollcommand=scroll.set)
@@ -84,8 +86,7 @@ class ChartPanelMixin:
 		chart_card = ctk.CTkFrame(
 			right, fg_color=CTkColors.CHART_WRAP_BG,
 			border_width=1, border_color=CTkColors.BORDER_SOFT)
-		# Chart area：高度动态吃满可视区（_on_right_view_resize），观感与原布局
-		# 一致；涨跌停原因面板在其下方（滚动可见）。
+		# Chart area：高度动态吃满可视区（_on_right_view_resize）。
 		self._chart_card = chart_card
 		chart_card.pack(fill=X, pady=(0, 6))
 		chart_card.pack_propagate(False)
@@ -131,11 +132,18 @@ class ChartPanelMixin:
 		self._stats_frame = ctk.CTkFrame(chart_card, fg_color=CTkColors.CHART_WRAP_BG, height=28)
 		self._stats_frame.pack(fill=X, pady=(2, 4))
 
-		# 涨跌停原因面板（K 线下方自由展示；无事件自动隐藏）。
-		self._limit_panel = LimitReasonPanel(right)
+		# 涨跌停原因独立标签页，空记录时显示状态提示。
+		reasons = ctk.CTkScrollableFrame(self._detail_tabs.tab("涨跌停原因"))
+		reasons.pack(fill=BOTH, expand=True)
+		self._limit_status = ctk.CTkLabel(reasons, text="请选择股票", text_color=CTkColors.MUTED)
+		self._limit_status.pack(anchor="w", padx=12, pady=12)
+		self._limit_panel = LimitReasonPanel(reasons)
 
 	def _select_stock(self, code: str):
 		self._selected_code = code
+		self._detail_tab_changed()
+		self._limit_panel.set_events([])
+		self._limit_status.configure(text=f"{code} · 正在加载涨跌停原因…")
 		self._hide_hover_card()
 		stocks = self.store.stock_records(self.model_key)
 		rec = stocks.get(code, {})
@@ -406,6 +414,7 @@ class ChartPanelMixin:
 
 	def _focus_limit_event(self, hit: dict):
 		"""点 K 线涨跌停标记 → 原因面板跳到该日事件（弹窗退役）。"""
+		self._detail_tabs.set("涨跌停原因")
 		self._limit_panel.show_date(str(hit.get("date_key", "")))
 
 	def _fetch_limit_events(self, code: str):
@@ -434,6 +443,7 @@ class ChartPanelMixin:
 				return
 		except Exception:
 			return
+		self._limit_status.configure(text=f"{code} · 涨跌停原因" if events else f"{code} · 暂无涨跌停原因记录")
 		self._limit_panel.set_events(events)
 
 	def _on_kline_hover(self, text):

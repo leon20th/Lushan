@@ -27,6 +27,11 @@ def register_theme_callback(fn):
     _theme_callbacks.append(fn)
 
 
+def unregister_theme_callback(fn):
+    if fn in _theme_callbacks:
+        _theme_callbacks.remove(fn)
+
+
 def fire_theme_callbacks():
     """Invoke all registered theme-change callbacks and refresh themed widgets.
 

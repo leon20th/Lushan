@@ -20,6 +20,7 @@ from typing import Optional
 
 from AshareData.utils.log_util import get_logger
 
+from Lushan.data.other_config import describe_choice, subprocess_gpu_env
 from Lushan.pipelines.ppo_data_source import (
 	KlineDataConfig,
 	build_predict_next_trade_date_dataloader,
@@ -81,6 +82,9 @@ def update_market_data(project_root: str, python_bin: str, cancel_event, on_line
 		]
 	else:
 		steps = [(rel, ["bash", rel]) for rel in MARKET_DATA_SCRIPTS]
+	gpu_env = subprocess_gpu_env()
+	if gpu_env:
+		on_line(f"GPU 指定: {describe_choice()}", "header")
 	total = len(steps)
 	for idx, (label, cmd) in enumerate(steps, 1):
 		if cancel_event.is_set():
@@ -96,7 +100,7 @@ def update_market_data(project_root: str, python_bin: str, cancel_event, on_line
 			stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
 			cwd=project_root,
 			start_new_session=(os.name == 'posix'),
-			env={**os.environ, "PYTHON_BIN": python_bin})
+			env={**os.environ, "PYTHON_BIN": python_bin, **gpu_env})
 		try:
 			for raw in proc.stdout:
 				if cancel_event.is_set():

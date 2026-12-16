@@ -419,3 +419,16 @@ def bind_button_hover(button, base_bg: str, hover_bg: str):
         pass
     button.bind("<Enter>", lambda _event, btn=button, color=hover_bg: btn.configure(bg=color))
     button.bind("<Leave>", lambda _event, btn=button, color=base_bg: btn.configure(bg=color))
+
+
+def daily_change_display(value):
+    """涨幅小数 → 百分比文字与A股红涨绿跌；缺失不伪装为0%。"""
+    import math
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        return "—", CTkColors.MUTED
+    if not math.isfinite(number):
+        return "—", CTkColors.MUTED
+    return (f"{number * 100:+.2f}%" if number else "0.00%",
+            CTkColors.DANGER if number > 0 else CTkColors.SUCCESS if number < 0 else CTkColors.MUTED)

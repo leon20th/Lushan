@@ -285,6 +285,12 @@ class StockTableMixin:
 		for i, label in enumerate(self._col_labels):
 			col_id = self._col_ids[i]
 			w = self._col_widths[i]
+			if col_id == "__select__":
+				self._header_canvas.create_text(x + w // 2, self._header_height // 2,
+					text="全选", fill=c(CTkColors.ACCENT_TEXT), font=HEADER_FONT, tags=("select_all",))
+				self._header_canvas.tag_bind("select_all", "<Button-1>", self._toggle_research_selection)
+				x += w
+				continue
 			# Column separator.
 			self._header_canvas.create_line(x, 0, x, self._header_height, fill=c(CTkColors.BORDER_SOFT))
 
@@ -422,9 +428,15 @@ class StockTableMixin:
 			for col_idx, col_id in enumerate(self._col_ids):
 				w = self._col_widths[col_idx]
 				value = row.get(col_id, "")
+				if col_id == "__select__":
+					value = "☑" if is_selected else "☐"
 				# Determine fg color: red/green columns keep their color even when selected.
 				custom_fg = self._cell_color(col_id, row)
-				if custom_fg is not None:
+				if col_id == "day_change":
+					from Lushan.ui.helpers import daily_change_display
+					value, color = daily_change_display(row.get("_day_change"))
+					fg = c(color)
+				elif custom_fg is not None:
 					fg = custom_fg
 				elif col_id == "terminal_return":
 					v = row.get("_terminal_ret", 0)
@@ -565,7 +577,7 @@ class StockTableMixin:
 
 		# Detect modifier keys (Shift / Ctrl).
 		shift = bool(event.state & 0x0001)
-		ctrl = bool(event.state & 0x0004)
+		ctrl = bool(event.state & 0x0004) or self._is_selection_cell(event)
 
 		if shift and self._last_clicked_row >= 0:
 			# Range select: from anchor to clicked.
@@ -713,8 +725,24 @@ class StockTableMixin:
 			return limit_reason_tip(str(row.get("code", "")))
 		return ""
 
+	def _is_selection_cell(self, event):
+		return (self._col_ids[0] == "__select__" and
+			0 <= self._data_canvas.canvasx(event.x) < self._col_widths[0])
+
+	def set_stock_selection(self, selected):
+		self._selected_rows = {i for i, row in enumerate(self._table_rows) if row.get("code") and not row.get("__add_row__")} if selected else set()
+		self._last_clicked_row = -1
+		self._draw_rows()
+
+	def _toggle_research_selection(self, _event=None):
+		rows = {i for i, row in enumerate(self._table_rows) if not row.get("__add_row__")}
+		self._selected_rows = set() if self._selected_rows == rows else rows
+		self._draw_rows()
+
 	def _on_table_double_click(self, event):
 		"""Double-click a row to open the detail view for that stock."""
+		if self._is_selection_cell(event):
+			return
 		y = self._data_canvas.canvasy(event.y)
 		row_in_page = int(y // self._row_height)
 		page_start = self._page * self._page_size
@@ -1144,7 +1172,7 @@ class StockTable(StockTableMixin):
 	"""
 
 	def __init__(self, parent, col_defs=None, row_height: int = 56,
-				 on_double_click=None, on_right_click=None, on_add_row=None):
+				 on_double_click=None, on_right_click=None, on_add_row=None, selection_column=False):
 		self.on_double_click = on_double_click
 		self.on_right_click = on_right_click
 		self.on_add_row = on_add_row
@@ -1159,7 +1187,10 @@ class StockTable(StockTableMixin):
 		self._page = 0
 		self._page_size = 100
 		self._page_sizes = [50, 100, 200, 500]
-		self._build_table(parent, col_defs=col_defs or DEFAULT_COLS, row_height=row_height)
+		columns = list(col_defs or DEFAULT_COLS)
+		if selection_column:
+			columns.insert(0, ("__select__", "选择", 64))
+		self._build_table(parent, col_defs=columns, row_height=row_height)
 
 	def set_rows(self, rows):
 		"""换数据源：走列筛选/排序管线（_refresh_column_filter），筛选跨刷新保留。"""
