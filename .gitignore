@@ -1,0 +1,8 @@
+# User-specific runtime data
+.user_data/
+.built_index/
+
+# Python
+__pycache__/
+*.py[cod]
+.pytest_cache/
