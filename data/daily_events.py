@@ -9,7 +9,7 @@ import sys
 from pathlib import Path
 
 if __name__ == "__main__":
-    sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1].parent / "TradingMan"))
 
 from Lushan.data.theme_report import DATASET, CN_TZ, _news_day, clean_text
 from AshareData.datautils.event_model import classify

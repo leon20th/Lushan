@@ -17,8 +17,10 @@ import re
 import polars as pl
 import requests
 
+from env_setting import ROOT as TRADINGMAN_ROOT
+
 CN_TZ = ZoneInfo("Asia/Shanghai")
-ROOT = Path(__file__).resolve().parents[2]
+ROOT = Path(TRADINGMAN_ROOT)
 DATASET = ROOT / "AshareData" / "dataset"
 ACTION_NAMES = {"buy": "买入", "sell": "卖出", "hold": "持股", "observe": "观望", "st_exit": "ST强平"}
 FINANCIAL = re.compile(r"业绩|年度报告|半年度报告|季度报告|一季报|半年报|三季报|年报|盈利预测")
