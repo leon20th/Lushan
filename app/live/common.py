@@ -9,7 +9,8 @@ import threading
 
 def _normalize_code(code: str) -> str:
 	"""Strip exchange prefix: 'sh.600000' → '600000'."""
-	return code.split(".", 1)[-1] if "." in code else code
+	from AshareData.utils.exchanges_utils.stock_utils import extract_bare_stock_code
+	return extract_bare_stock_code(code)
 
 
 ACTION_DISPLAY = {
@@ -202,12 +203,20 @@ def build_live_rows(store, record_key, data, *, code_filter=None,
 	rows = list(_base_rows(store, record_key, data, c1430))
 	if code_filter is not None:
 		rows = [r for r in rows if r.get("code") in code_filter]
+	from Lushan.data.research_archive import fundamental_grades
+	from Lushan.data.report_grades import GRADES
+	grades = fundamental_grades()
+	for i, row in enumerate(rows):
+		code = str(row["code"]).split(".")
+		grade = grades.get(next((c for c in code if len(c) == 6 and c.isdigit()), ""))
+		rows[i] = dict(row, _fundamental_grade=-GRADES.index(grade) if grade else None,
+					   fundamental_grade=grade or "--")
 	if sort_column:
 		key_map = {
 				"terminal_return": "_terminal_ret",
 				"last_trade_return": "_last_trade_ret",
 				"nav": "_nav",
-				"quality_score": "_quality_score",
+				"fundamental_grade": "_fundamental_grade",
 				"prob_buy": "_prob_buy",
 				"prob_sell": "_prob_sell",
 				"prob_hold": "_prob_hold",
@@ -330,7 +339,6 @@ def _build_base_rows(store, record_key, data, c1430: bool) -> list:
 			"_terminal_ret": terminal_ret,
 			"_last_trade_ret": last_trade_ret,
 			"_nav": nav,
-			"_quality_score": rec.get("quality_score"),
 			"_prob_buy": float(probs.get('buy', 0)),
 			"_prob_sell": float(probs.get('sell', 0)),
 			"_prob_hold": float(probs.get('hold', 0)),
@@ -351,7 +359,6 @@ def _build_base_rows(store, record_key, data, c1430: bool) -> list:
 			"position": "持仓" if pos > 0 else "空仓",
 			"terminal_return": f"{terminal_ret * 100:+.2f}%",
 			"last_trade_return": f"{last_trade_ret * 100:+.2f}%" if last_trade_ret is not None else "--",
-			"quality_score": f"{rec['quality_score']:+.2f}" if rec.get("quality_score") is not None else "--",
 			"last_action": ACTION_DISPLAY.get(last_action, (last_action, ""))[0],
 			"prob_buy": f"{probs.get('buy', 0):.3f}",
 			"prob_sell": f"{probs.get('sell', 0):.3f}",

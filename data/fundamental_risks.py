@@ -86,13 +86,17 @@ def risk_fingerprint_events(code, name, cutoff, dataset):
     for row in reviewed_events(code, today):
         digest = hashlib.sha256(json.dumps(row, sort_keys=True, ensure_ascii=False).encode()).hexdigest()
         events.append({'id': row['id'], 'fingerprint': digest, 'title': row['title'], 'date': row['date']})
+    from Lushan.data.daily_events import lookup
+    indexed = lookup(dataset, cutoff.date(), [code, name], risk=True)
     for folder in ('news_cls', 'news_em724'):
-        for path in (Path(dataset) / 'scrap_data' / folder).glob('*.json'):
-            if not (cutoff.date()-timedelta(days=29)).isoformat() <= path.stem <= today:
-                continue
+        for i in range(30):
+            path = Path(dataset) / 'scrap_data' / folder / f"{cutoff.date()-timedelta(days=i)}.json"
             try:
-                stat = path.stat()
-                items = _risk_file(str(path), stat.st_mtime_ns, stat.st_size)
+                if indexed is not None and path in indexed:
+                    items = ((ident, title, text) for title, text, ident in indexed[path])
+                else:
+                    stat = path.stat()
+                    items = _risk_file(str(path), stat.st_mtime_ns, stat.st_size)
             except OSError:
                 continue
             for identity, title, text in items:

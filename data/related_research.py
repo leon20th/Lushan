@@ -51,6 +51,7 @@ def related_theme_reports(archive, code, model_key, date, *, origin_pool=None, t
             leaders.append(' · '.join(parts))
             leader_cards.append({'code': stock.get('code', ''), 'name': stock.get('name') or stock.get('code', '名称未记录'),
                                  'rank': rank, 'state': state, 'channel': event.get('ch'),
+                                 'market_date': market.get('date'), 'model_key': model_key,
                                  'boards': event.get('n_boards'), 'change_pct': market.get('day_change_pct')})
         result.append({'pool_key': pool, 'name': name, 'grade': summary['grade'] if entry else '暂无报告',
                        'advice': summary.get('关注建议', ''), 'phase': snapshot.get('pool_summary', {}).get('phase', '状态未记录'),

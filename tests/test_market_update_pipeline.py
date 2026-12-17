@@ -132,8 +132,8 @@ def test_save_failure_is_not_reported_as_success(monkeypatch):
     fake = SimpleNamespace(
         _record_key=lambda model: model,
         store=SimpleNamespace(stock_count=lambda key: 0, update_model=fail),
-        _term_write=lambda message, tag: messages.append(message),
-        _term_title_var=SimpleNamespace(set=messages.append),
+        _prediction_job=SimpleNamespace(prediction=lambda message, tag: messages.append(message),
+                                        finish=messages.append),
         status_var=SimpleNamespace(set=messages.append), app=SimpleNamespace(root=None))
     predict.LivePredictMixin._on_update_done(fake, 'model', '2026-12-15', {}, 60)
     assert any('保存失败' in message for message in messages)

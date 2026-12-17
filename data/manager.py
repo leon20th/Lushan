@@ -491,7 +491,7 @@ class DataManager:
 
     def reload_watchlist(self):
         """重新加载自选分类。"""
-        self._watchlist_store = WatchlistStore()
+        self.get_watchlist_store().reload()
 
     def set_watchlist(self):
         """自选分类通过 store 直接操作，无需 set。"""
@@ -533,7 +533,7 @@ class DataManager:
         self._kpl_hit_store = None
         self._notrade_mtime = None
         self.reload_recent()
-        self._watchlist_store = None
+        self.reload_watchlist()
         self._live_config = LiveConfigStore()
         self._store = LiveTradingStore()
 
@@ -541,7 +541,6 @@ class DataManager:
         self._load_trade_dates()
         self._load_dataset_meta()
         self.get_limit_reason_store()
-        self.get_watchlist_store()
         logger.info("DataManager.reload_all: done")
 
     # ==================================================================

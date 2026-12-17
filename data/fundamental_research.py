@@ -70,7 +70,7 @@ def assess_fundamental(report, fingerprint, now):
     from Lushan.services.fundamental_rules import RULE_VERSION
     reasons = []
     if report and report.get('rule_version') != RULE_VERSION:
-        reasons.append('升级六类规则基本面，结合本地事件分类复核评级上限')
+        reasons.append('基本面数据源或评级规则已更新')
     if report and report.get('rule_version') == RULE_VERSION and report.get('generated_at', '')[:10] < now.date().isoformat():
         reasons.append('规则基本面每日复核估值与结构化资料')
     old = (report or {}).get('evidence', {}).get('fundamental_baseline', {})
@@ -102,4 +102,12 @@ def check_fundamental(archive, code, now, dataset=DATASET):
     if not fingerprint['available'] and report:
         stocks = (report or {}).get('evidence', {}).get('snapshot', {}).get('stocks') or [{}]
         fingerprint['events'] = risk_fingerprint_events(code, stocks[0].get('name', ''), now, dataset)
-    return report, fingerprint, assess_fundamental(report, fingerprint, now)
+    decision = assess_fundamental(report, fingerprint, now)
+    evidence = (report or {}).get("evidence", {})
+    if "market_digest" in evidence and not decision["needs_update"]:
+        from Lushan.data.fundamental_inputs import market_snapshot
+        current = market_snapshot(dataset, code, now.date(), metadata_only=True)
+        if current and current[1] != evidence["market_digest"]:
+            decision.update(needs_update=True, status="待更新")
+            decision["reasons"].append("本地财务数据已更新")
+    return report, fingerprint, decision

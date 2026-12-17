@@ -66,10 +66,15 @@ class ChartPanelMixin:
 			font=(FONT_FAMILY, 13, "bold")).pack(side=LEFT)
 
 		self._chart_stats_var = StringVar(value="")
-		ctk.CTkLabel(
+		readout = ctk.CTkLabel(
 			info_bar, textvariable=self._chart_stats_var,
 			fg_color=CTkColors.CHART_WRAP_BG, text_color=CTkColors.MUTED,
-			font=(FONT_FAMILY, 11)).pack(side=LEFT, padx=(16, 8))
+			font=(FONT_FAMILY, 11))
+		readout.pack(side=LEFT, padx=(16, 8))
+		from Lushan.ui.hover_kline import ChartReadout
+		self._chart_readout = ChartReadout(readout, self._chart_stats_var, self._price_preview,
+			lambda day: dict(code=self._selected_code, name=self._chart_stock_name, day=day),
+			lambda: self._chart_stats_text)
 
 		# Subchart metric selector.
 		self._subchart_var = StringVar(value="成交量")
@@ -148,6 +153,8 @@ class ChartPanelMixin:
 		stocks = self.store.stock_records(self.model_key)
 		rec = stocks.get(code, {})
 		name = rec.get("name", "") or self.data.stock_code_to_name(code) or ""
+		self._chart_stock_name = name
+		self._chart_readout.reset()
 		self._chart_stock_var.set(f"{name}  {code}")
 		self._fetch_limit_events(code)
 
@@ -448,7 +455,7 @@ class ChartPanelMixin:
 
 	def _on_kline_hover(self, text):
 		"""悬停K线 → K线框上面信息栏展示该K线信息；移出恢复交易统计。"""
-		self._chart_stats_var.set(text if text else self._chart_stats_text)
+		self._chart_readout.update(text)
 
 	# ---------- K线悬浮窗（mpl 图层半透明玻璃卡：操作徽标 + 逐日概率条） ----------
 	def _on_hover_bar(self, date_label, event):

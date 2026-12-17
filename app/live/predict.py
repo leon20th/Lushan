@@ -25,10 +25,8 @@ class LivePredictMixin:
 	"""实盘更新：模型加载 / 预测 worker / 进度队列 / 结果落库。"""
 
 	def _on_update_market_data_clicked(self):
-		# If already running, TaskRunner.start() will cancel it.
 		if self._market_runner.running:
-			self._market_runner.start(
-				title="行情数据更新中", task_fn=lambda ce, tw: None)  # triggers cancel
+			self._market_runner.cancel()
 			return
 		if self._prediction_running:
 			show_alert(self.app.root, "预测进行中", "请等待实盘预测完成后再更新行情数据。", level="warn")
@@ -45,26 +43,23 @@ class LivePredictMixin:
 								   cancel_event=cancel_event, on_line=term_write,
 								   c1430=_c1430)
 
-		def _on_done(_result):
-			self._market_runner.finish()
+		def _on_done():
 			self.status_var.set("行情数据更新完成，正在刷新数据…")
 			self.data.reload_all()
 			self._populate_treeview()
 			self.status_var.set("行情数据更新完成")
 
 		def _on_error(msg):
-			self._market_runner.finish()
 			self.status_var.set(f"行情更新失败: {msg}")
 
 		self._market_runner.start(
-			title="行情数据更新中", task_fn=_task,
-			on_done=_on_done, on_error=_on_error, redirect_stdout=False)
+			title="更新行情数据", task_fn=_task,
+			on_done=_on_done, on_error=_on_error)
 
 	def _on_update_clicked(self, model_key=None, live_config=None, model_source=None):
 		if self._prediction_running:
 			if self._prediction_cancel:
-				self._prediction_cancel.set()
-				self._term_write("正在终止…", "header")
+				self._prediction_job.cancel()
 			return
 		if self._market_runner.running:
 			show_alert(self.app.root, "行情更新中", "行情数据正在更新，请完成后再更新实盘。", level="warn")
@@ -191,37 +186,17 @@ class LivePredictMixin:
 						   f"数据已是最新 ({end_ref})，无需更新。", level="info")
 				return
 
-		# ── Step 1: pre-load the model ON THE MAIN THREAD ──────────────
-		self._term_text.delete("1.0", "end")
-		if not self._term_visible:
-			self._toggle_terminal()
-		self._term_title_var.set("终端输出 — 实盘预测")
+		# 先注册任务，加载和推理共用一个取消信号。
+		self._prediction_cancel = threading.Event()
+		self._prediction_job = self._tasks.start(f"实盘预测 · {model_key}", self._prediction_cancel.set)
 		_dev_txt = f"  GPU: {device_label(dev)}" if dev else ""
-		self._term_write(f"模型: {model_key}  区间: {start_date} ~ {end_date}{_dev_txt}", "header")
-		self._term_write("正在加载模型…", "step")
+		self._prediction_job.prediction(f"模型: {model_key}  区间: {start_date} ~ {end_date}{_dev_txt}", "header")
+		self._prediction_job.prediction("正在加载模型…", "step")
 		self.status_var.set("正在加载模型…")
 		self.app.root.update_idletasks()
 
-		try:
-			dev = self.app.machine.inference_config.device
-			# 基线 tab → 从 baseline_models 档案加载（不读 /data）
-			model_source = "baseline" if _src == "基线" else "scanned"
-			_pred = self.app.machine.get_predictor(model_key, device=dev, source=model_source); _ag = int(profile.get("age_gate") or 0); _pred.params.update({"age_gate_val": _ag, "age_max": int(profile.get("age_max") or 30), "age_table_dir": str(profile.get("age_table_dir") or AGE_TABLE_DIR)} if _ag else {"age_gate_val": 0})
-		except Exception as exc:
-			self._reset_prediction_state()
-			self._term_write(f"[ERROR] 模型加载失败: {exc}", "fail")
-			self._term_title_var.set("终端输出 — 失败")
-			self.status_var.set(f"模型加载失败: {exc}")
-			show_alert(self.app.root, "更新失败", f"模型加载失败:\n{exc}", level="error")
-			return
-
-		self._term_write("模型加载完成，开始预测…", "ok")
-		self.status_var.set("正在预测…")
-		self.app.root.update_idletasks()
-
-		# ── Step 2: start prediction in a daemon thread ────────────────
+		dev = self.app.machine.inference_config.device
 		self._prediction_running = True
-		self._prediction_cancel = threading.Event()
 		self._prediction_queue = queue.Queue()
 		cancel_event = self._prediction_cancel
 		progress_queue = self._prediction_queue
@@ -229,6 +204,15 @@ class LivePredictMixin:
 		def _worker():
 			try:
 				model_source = "baseline" if _src == "基线" else "scanned"
+				predictor = self.app.machine.get_predictor(model_key, device=dev, source=model_source)
+				age_gate = int(profile.get("age_gate") or 0)
+				predictor.params.update({"age_gate_val": age_gate, "age_max": int(profile.get("age_max") or 30),
+										 "age_table_dir": str(profile.get("age_table_dir") or AGE_TABLE_DIR)}
+										if age_gate else {"age_gate_val": 0})
+				if cancel_event.is_set():
+					progress_queue.put(("cancelled", None))
+					return
+				progress_queue.put(("status", "模型加载完成，开始预测…"))
 				if flat:
 					# 空仓模式：逐日独立（每日空仓起始、不承接），按当前口径每日重放。
 					records, sl = run_live_prediction_flat(
@@ -277,7 +261,7 @@ class LivePredictMixin:
 				else:
 					progress_queue.put(("done", (model_key, end_date, records, sl, extra, store_key)))
 			except Exception as exc:
-				# 取消过程中出现的异常不作为失败上报（细节仍写终端），终态归入 cancelled。
+				# 取消过程中出现的异常不作为失败上报（细节写入任务日志），终态归入 cancelled。
 				if cancel_event.is_set():
 					progress_queue.put(("log", (f"[取消] 中断时异常: {exc}", "fail")))
 					progress_queue.put(("cancelled", None))
@@ -320,10 +304,13 @@ class LivePredictMixin:
 		try:
 			while True:
 				kind, data = self._prediction_queue.get_nowait()
+				if kind == "done" and self._prediction_cancel.is_set():
+					kind = "cancelled"
 				if kind == "log":
 					text, tag = data
-					self._term_write(text, tag)
+					self._prediction_job.prediction(text, tag)
 				elif kind == "status":
+					self._prediction_job.prediction(str(data))
 					self.status_var.set(str(data))
 				elif kind == "done":
 					mk, dt, records, sl, extra, store_key = data
@@ -332,15 +319,15 @@ class LivePredictMixin:
 					return  # stop draining
 				elif kind == "cancelled":
 					self._reset_prediction_state()
-					self._term_write("[已终止] 本次更新已取消，结果未保存。", "header")
-					self._term_title_var.set("终端输出 — 已终止")
+					self._prediction_job.prediction("[已终止] 本次更新已取消，结果未保存。", "header")
+					self._prediction_job.finish("已停止")
 					self.status_var.set("已终止（未保存）")
 					return  # stop draining
 				elif kind == "error":
 					err_msg = str(data)
 					self._reset_prediction_state()
-					self._term_write(f"[ERROR] {err_msg}", "fail")
-					self._term_title_var.set("终端输出 — 失败")
+					self._prediction_job.prediction(f"[ERROR] {err_msg}", "fail")
+					self._prediction_job.finish("失败")
 					self.status_var.set(f"更新失败: {err_msg}")
 					show_alert(self.app.root, "更新失败", f"实盘预测出错:\n{err_msg}", level="error")
 					return
@@ -359,8 +346,8 @@ class LivePredictMixin:
 		if old_n >= 100 and len(stock_records) < max(50, old_n // 2):
 			msg = (f"记录数异常塌缩（新 {len(stock_records)} 条 vs 原 {old_n} 条），"
 				   f"疑似数据不完整，已中止保存，原记录未动。")
-			self._term_write(f"[FAIL] {msg}", "fail")
-			self._term_title_var.set("终端输出 — 保存中止")
+			self._prediction_job.prediction(f"[FAIL] {msg}", "fail")
+			self._prediction_job.finish("失败")
 			self.status_var.set(msg)
 			show_alert(self.app.root, "保存中止", msg, level="error")
 			return
@@ -368,13 +355,13 @@ class LivePredictMixin:
 			self.store.update_model(key, date, stock_records, seq_len=seq_len,
 									extra_meta=extra_meta)
 		except Exception as exc:
-			self._term_write(f"[ERROR] 实盘结果保存失败: {exc}", "fail")
-			self._term_title_var.set("终端输出 — 保存失败")
+			self._prediction_job.prediction(f"[ERROR] 实盘结果保存失败: {exc}", "fail")
+			self._prediction_job.finish("失败")
 			self.status_var.set(f"实盘结果保存失败: {exc}")
 			show_alert(self.app.root, "保存失败", str(exc), level="error")
 			return
-		self._term_write(f"[OK] 模型 {model_key} 实盘数据已更新。日期: {date_disp}，股票数: {len(stock_records)}", "ok")
-		self._term_title_var.set("终端输出 — 更新完成")
+		self._prediction_job.prediction(f"[OK] 模型 {model_key} 实盘数据已更新。日期: {date_disp}，股票数: {len(stock_records)}", "ok")
+		self._prediction_job.finish("已完成")
 		# Reload all caches so indexes / meta reflect the new data.
 		self.data.reload_all()
 		series, _, version = model_key.partition(":")

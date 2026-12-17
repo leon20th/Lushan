@@ -55,10 +55,13 @@ class ChartViewMixin:
 		hover_bar = ctk.CTkFrame(parent, fg_color=CTkColors.CHART_WRAP_BG, height=26)
 		hover_bar.pack(side=TOP, fill=X)
 		hover_bar.pack_propagate(False)
-		ctk.CTkLabel(
+		readout = ctk.CTkLabel(
 			hover_bar, textvariable=self._hover_var, anchor="w",
 			text_color=CTkColors.TEXT, fg_color=CTkColors.CHART_WRAP_BG,
-			font=(FONT_FAMILY, 11)).pack(side=LEFT, padx=6)
+			font=(FONT_FAMILY, 11))
+		readout.pack(side=LEFT, padx=6)
+		from Lushan.ui.hover_kline import ChartReadout
+		self._chart_readout = ChartReadout(readout, self._hover_var, self._price_preview, self._training_preview)
 
 		chart_card = ctk.CTkFrame(parent, fg_color=CTkColors.CHART_WRAP_BG, border_width=1, border_color=CTkColors.BORDER_SOFT)
 		chart_card.pack(side=TOP, fill=BOTH, expand=True)
@@ -155,4 +158,4 @@ class ChartViewMixin:
 
 	def _on_kline_hover(self, text):
 		"""悬停K线 → K线框上面信息栏展示该K线信息。"""
-		self._hover_var.set(text or "")
+		self._chart_readout.update(text)

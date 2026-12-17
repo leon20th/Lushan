@@ -11,6 +11,7 @@ class LeaderCard(ctk.CTkFrame):
                          border_width=1, border_color=C.BORDER_SOFT)
         self._command = command
         self._available = False
+        self.preview_target = None
         head = ctk.CTkFrame(self, fg_color='transparent')
         head.pack(fill='x', padx=12, pady=(12, 0))
         ctk.CTkLabel(head, text=str(index + 1), width=24, height=24, corner_radius=12,

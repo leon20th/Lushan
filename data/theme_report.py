@@ -9,6 +9,9 @@ import hashlib
 import html
 import json
 import math
+import threading
+from functools import lru_cache
+from bisect import bisect_right
 import re
 
 import polars as pl
@@ -108,41 +111,74 @@ def snapshot_key(snapshot):
     return hashlib.sha256(raw.encode()).hexdigest()[:24]
 
 
+_NEWS_LOCK = threading.Lock()
+
+
+@lru_cache(maxsize=128)
+def _news_day(path, mtime_ns, size, body_limit):
+    items = json.loads(path.read_text(encoding="utf-8"))
+    if not isinstance(items, list):
+        raise ValueError("非新闻列表")
+    rows, starts, corpus = [], [], []
+    offset = 0
+    for item in items:
+        if not isinstance(item, dict):
+            continue
+        title = clean_text(item.get("title"))
+        body = clean_text(item.get("content") or item.get("summary") or item.get("brief"), body_limit)
+        tags = clean_text([item.get("subjects"), item.get("plate_list"), item.get("stock_list"), item.get("stockList")])
+        text = title + body + tags
+        starts.append(offset)
+        offset += len(text) + 1
+        corpus.append(text)
+        rows.append((title, body, str(item.get("id") or item.get("code") or "")))
+    return rows, starts, "\0".join(corpus)
+
+
+def _news_matches(path, kws, body_limit):
+    stamp = path.stat()
+    with _NEWS_LOCK:
+        rows, starts, text = _news_day(path, stamp.st_mtime_ns, stamp.st_size, body_limit)
+    hits = set()
+    for word in kws:
+        pos = text.find(word)
+        while pos >= 0:
+            index = bisect_right(starts, pos) - 1
+            hits.add(index)
+            if index + 1 == len(rows):
+                break
+            pos = text.find(word, starts[index + 1])
+    return [rows[i] for i in sorted(hits)]
+
+
 def load_news(dataset, keywords, names, today, warnings, limit=60, *, priority=None):
-    cutoff = (today - timedelta(days=29)).isoformat()
+
     kws = [str(k) for k in [*keywords, *names] if len(str(k)) >= 2]
     from AshareData.datautils.event_model import signature
+    from Lushan.data.daily_events import lookup
+    indexed = lookup(dataset, today, kws) if priority else None
     out, seen = [], set()
     for folder, source in (("news_cls", "财联社"), ("news_em724", "东方财富")):
         directory = dataset / "scrap_data" / folder
-        files = sorted(f for f in directory.glob("*.json") if re.fullmatch(r"\d{4}-\d{2}-\d{2}", f.stem)
-                       and cutoff <= f.stem <= today.isoformat())
+        files = [directory / f"{today - timedelta(days=i)}.json" for i in range(29, -1, -1)]
+        files = [path for path in files if path.is_file()]
         if not files:
             warnings.append(f"{source}近30天本地新闻文件缺失")
         elif files[-1].stem < today.isoformat():
             warnings.append(f"{source}本地新闻最新文件：{files[-1].stem}")
         for path in reversed(files):
             try:
-                items = json.loads(path.read_text(encoding="utf-8"))
-                if not isinstance(items, list):
-                    raise ValueError("非新闻列表")
+                matches = indexed[path] if indexed is not None and path in indexed else _news_matches(path, kws, 10000 if priority else 1800)
             except (OSError, ValueError):
                 warnings.append(f"新闻文件无法读取：{folder}/{path.name}")
                 continue
-            for item in items:
-                if not isinstance(item, dict):
-                    continue
-                title = clean_text(item.get("title"))
-                body = clean_text(item.get("content") or item.get("summary") or item.get("brief"), 10000 if priority else 1800)
-                tags = clean_text([item.get("subjects"), item.get("plate_list"), item.get("stock_list"), item.get("stockList")])
-                if not any(k in title + body + tags for k in kws):
-                    continue
+            for title, body, item_id in matches:
                 identity = (title, body) if priority else signature(body or title)
                 if identity in seen:
                     continue
                 seen.add(identity)
                 out.append({"date": path.stem, "publisher": source, "title": title, "text": body,
-                            "local_file": str(path.relative_to(dataset)), "item_id": str(item.get("id") or item.get("code") or "")})
+                            "local_file": str(path.relative_to(dataset)), "item_id": item_id})
     out.sort(key=lambda item: item["date"], reverse=True)
     if priority and len(out) > limit:
         out.sort(key=lambda item: not priority(item["title"] + "\n" + item["text"]))

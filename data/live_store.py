@@ -11,14 +11,14 @@ JSON 文本灌水到 943MB。
 0.56GB，且取用时就地重建 dict 极快（单股 3.8ms）。故：
 
   * **快照** ``snapshots.parquet`` —— 每 (model, code) 一行标量状态
-    （nav/收益/动作/carry_state/quality 拍平 + history 首末条派生），eager。
+    （nav/收益/动作/carry_state 拍平 + history 首末条派生），eager。
   * **流水** ``history/<model>.parquet`` —— 逐日 {date_int, action, nav,
     position, di, probs}，**启动即读成 polars DataFrame（列存，紧凑）**，
     取用（详情图/predict）时才就地 `.filter().to_dicts()` 重建 dict。
   * **meta** ``meta.json`` —— 每模型 meta（可变小键）+ 动作词表。
 
-nullable 列精确保留 ``di``（None/int 决定 trade_quality 持有口径）与
-``carry_state`` / ``quality`` 存在性；``probs``/``last_action_probs``（logit
+nullable 列精确保留 ``di``（None/int 决定 历史索引）与
+``carry_state`` 存在性；``probs``/``last_action_probs``（logit
 分）按 4 列存、逐位无损（模型本就 float32 输出）。
 
 公共 API 与旧 ``LiveTradingStore`` 对齐；``stock_records`` 返回**标量记录**
@@ -83,8 +83,6 @@ _SNAP_NULLABLE = {
     "cs_step_index": pl.Int32,
     "cs_entry_price": pl.Float32,
     "cs_holding_age": pl.Int32,
-    "quality_score": pl.Float32,
-    "quality_trades": pl.Int32,
 }
 _SNAP_SCHEMA = {**_SNAP_NONNULL, **_SNAP_NULLABLE, "model_key": pl.Utf8}
 
@@ -96,7 +94,7 @@ _HIST_SCHEMA = {
     "action": pl.Int8,
     "nav": pl.Float32,
     "position": pl.Int8,
-    "di": pl.Int32,          # 可空：None 保留（trade_quality has_di 口径）
+    "di": pl.Int32,          # 可空：None 保留（历史索引）
     "prob_observe": pl.Float32,
     "prob_sell": pl.Float32,
     "prob_buy": pl.Float32,
@@ -160,7 +158,7 @@ class LiveTradingStore:
         self._meta.setdefault("prob_actions", PROB_ACTIONS)
         if SNAP_FILE.exists():
             try:
-                self._snap = pl.read_parquet(SNAP_FILE)
+                self._snap = pl.read_parquet(SNAP_FILE, columns=list(_SNAP_SCHEMA))
             except Exception as exc:
                 logger.warning(f"快照读取失败: {exc}")
         # 流水不启动预载：启动只需快照（21MB）；流水按需懒加载（单模型 36MB，
@@ -256,10 +254,6 @@ class LiveTradingStore:
                 "entry_price": float(row.get("cs_entry_price") or 0.0),
                 "holding_age": int(row.get("cs_holding_age") or 0),
             }
-        # quality_*：存在性 ⟺ quality_score 非空
-        if row.get("quality_score") is not None:
-            rec["quality_score"] = float(row["quality_score"])
-            rec["quality_trades"] = int(row.get("quality_trades") or 0)
         return rec
 
     def _snap_rows(self, model_key: str) -> List[dict]:
@@ -288,9 +282,30 @@ class LiveTradingStore:
         return {r["code"]: self._recon_record(r, None) for r in self._snap_rows(model_key)}
 
     def full_records(self, model_key: str) -> Dict[str, dict]:
-        """全量记录（含真流水）——predict 写方（carry/累加/质量分）。"""
+        """全量记录（含真流水）——predict 写方（carry/累加）。"""
         hist = self._recon_hist(model_key)
         return {r["code"]: self._recon_record(r, hist.get(r["code"], [])) for r in self._snap_rows(model_key)}
+
+    def trade_markers(self, model_key, codes, start, end):
+        """复盘预览只取目标股票、日期和动作，避免逐股重建完整流水。"""
+        df = self._hist.get(model_key)
+        if df is None:
+            path = _hist_file(model_key)
+            if not path.is_file():
+                return {}
+            query = pl.scan_parquet(path)
+        else:
+            query = df.lazy()
+        rows = (query.select("code", "date_int", "action")
+                .filter(pl.col("date_int").is_between(int(start.replace("-", "")), int(end.replace("-", ""))),
+                        pl.col("code").str.slice(-6).is_in(list(codes)))
+                .collect())
+        result = {}
+        for code, day, action in rows.iter_rows():
+            markers = result.setdefault(code[-6:], {})
+            if action in (ACTION_CODE["buy"], ACTION_CODE["sell"]):
+                markers[_iso(day)] = ACTIONS[action]
+        return result
 
     def stock_history(self, model_key: str, code: str) -> list:
         """单股全量流水（就地过滤重建）——详情图曲线/买卖标记。"""
@@ -329,7 +344,6 @@ class LiveTradingStore:
             last_int = int(last.get("date_int") or 0)
             cs = rec.get("carry_state")
             last_probs = rec.get("last_action_probs") or {}
-            has_q = rec.get("quality_score") is not None
             snap_rows.append({
                 "code": code,
                 "name": rec.get("name") or "",
@@ -356,8 +370,6 @@ class LiveTradingStore:
                 "cs_step_index": (int(cs.get("step_index", 0) or 0) if cs else None),
                 "cs_entry_price": (float(cs.get("entry_price", 0.0) or 0.0) if cs else None),
                 "cs_holding_age": (int(cs.get("holding_age", 0) or 0) if cs else None),
-                "quality_score": (float(rec["quality_score"]) if has_q else None),
-                "quality_trades": (int(rec.get("quality_trades", 0) or 0) if has_q else None),
                 "model_key": model_key,
             })
             for i, e in enumerate(hist):

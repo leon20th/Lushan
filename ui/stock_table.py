@@ -32,7 +32,7 @@ FILTER_COLUMN_TYPES = {
 	"position": "text",
 	"terminal_return": "number",
 	"last_trade_return": "number",
-	"quality_score": "number",
+	"fundamental_grade": "text",
 	"last_action": "text",
 	"prob_buy": "number",
 	"prob_sell": "number",
@@ -68,7 +68,7 @@ DEFAULT_COLS = [
 	("day_change", "当天涨幅", 90),
 	("position", "持仓", 80),
 	("terminal_return", "总收益率", 130), ("last_trade_return", "末笔收益率", 130),
-	("quality_score", "质量分", 90),
+	("fundamental_grade", "基本面评级", 110),
 	("last_action", "最后操作", 100),
 	("prob_buy", "π买", 80), ("prob_sell", "π卖", 80),
 	("prob_hold", "π持股", 80), ("prob_observe", "π观望", 80),
@@ -88,7 +88,7 @@ _COL_TIPS = {
 	"position": "当前持仓状态",
 	"terminal_return": "总收益率：实盘仿真账户累计收益率",
 	"last_trade_return": "末笔收益率：最近一笔买入 → 当前/卖出的收益率",
-	"quality_score": "质量分：交易质量综合评分",
+	"fundamental_grade": "基本面评级：最新基本面报告的最终评级（S、A、B、C、D、E）",
 	"last_action": "模型最后一次操作",
 	"prob_buy": "π买：模型预测的买入概率",
 	"prob_sell": "π卖：模型预测的卖出概率",
@@ -188,12 +188,11 @@ class StockTableMixin:
 		self._data_canvas = ThemedCanvas(
 			body, theme_key="CARD_BG")
 		self._scrollbar = ctk.CTkScrollbar(body, orientation="vertical", command=self._on_scrollbar_move)
-		self._data_canvas.configure(yscrollcommand=self._scrollbar.set)
+		self._data_canvas.configure(yscrollcommand=self._scrollbar.set, xscrollcommand=self._sync_header_x)
 		self._data_canvas.pack(side=LEFT, fill=BOTH, expand=True)
 		self._scrollbar.pack(side=RIGHT, fill=Y)
 		# 表头占位条宽度 = 滚动条宽度（横滑对齐）。
-		self._scrollbar.bind("<Configure>",
-							 lambda e: self._header_pad.configure(width=e.width))
+		self._header_pad.configure(width=self._scrollbar.cget("width"))
 
 		bind_resize_redraw(self._data_canvas, self._on_table_resized)
 		bind_wheel(self._data_canvas, self._on_table_scroll)
@@ -281,7 +280,6 @@ class StockTableMixin:
 		RIGHT_PAD = 10
 		GAP = 6
 		x = 0
-		total_w = 0
 		for i, label in enumerate(self._col_labels):
 			col_id = self._col_ids[i]
 			w = self._col_widths[i]
@@ -344,9 +342,13 @@ class StockTableMixin:
 			self._header_canvas.tag_bind(f"filter_{i}", "<Leave>", lambda _e=None: self._header_canvas.configure(cursor=""))
 
 			x += w
-			total_w += w
 
-		self._header_canvas.configure(scrollregion=(0, 0, total_w, self._header_height))
+		# x 包含全选列，必须与内容区的完整列宽一致。
+		self._header_canvas.configure(scrollregion=(0, 0, x, self._header_height))
+		self._sync_header_x(*self._data_canvas.xview())
+
+	def _sync_header_x(self, first, _last):
+		self._header_canvas.xview_moveto(float(first))
 
 	def _cell_color(self, col_id: str, row: dict):
 		"""单元格文字配色扩展点（复用表格的宿主可覆写）；返回 None 走默认链。"""
@@ -436,6 +438,9 @@ class StockTableMixin:
 					from Lushan.ui.helpers import daily_change_display
 					value, color = daily_change_display(row.get("_day_change"))
 					fg = c(color)
+				elif col_id == "fundamental_grade":
+					from Lushan.ui.grade_colors import GRADE_COLORS
+					fg = c(GRADE_COLORS.get(value, CTkColors.MUTED))
 				elif custom_fg is not None:
 					fg = custom_fg
 				elif col_id == "terminal_return":
@@ -476,6 +481,8 @@ class StockTableMixin:
 				self._data_canvas.create_text(
 					x + w // 2, y + self._row_height // 2,
 					text=str(value), fill=fg,
+					tags=(col_id, row["code"], row.get("name") or row["code"])
+					if col_id in ("day_change", "gain5") and row.get("_" + col_id) is not None else (),
 					font=(FONT_FAMILY, 13))
 				self._data_canvas.create_line(x, y, x, y + self._row_height, fill=c(CTkColors.BORDER_SOFT))
 				x += w
@@ -545,8 +552,6 @@ class StockTableMixin:
 		# Shift+滚轮 / macOS 双指横扫 = 横向滑动（表头与数据同步；上=左、下=右）。
 		if horizontal or (event.state & 0x0001):
 			self._data_canvas.xview_scroll(units, "units")
-			self._header_canvas.xview_moveto(
-				self._data_canvas.canvasx(0) / max(1, sum(self._col_widths)))
 			return
 		top, bottom = self._data_canvas.yview()
 		if units < 0:
@@ -810,7 +815,7 @@ class StockTableMixin:
 				"terminal_return": "_terminal_ret",
 				"last_trade_return": "_last_trade_ret",
 				"nav": "_nav",
-				"quality_score": "_quality_score",
+				"fundamental_grade": "_fundamental_grade",
 				"trade_count": "_trade_count",
 				"gain5": "_gain5",
 				"day_change": "_day_change",
@@ -898,7 +903,7 @@ class StockTableMixin:
 						"trade_count": "_trade_count",
 						"gain5": "_gain5",
 						"day_change": "_day_change",
-						"quality_score": "_quality_score",
+						"fundamental_grade": "_fundamental_grade",
 						"leader": "_vp15_rank",
 						"leader30": "_vp15_best30",
 					}.get(col_id, col_id)
@@ -957,7 +962,7 @@ class StockTableMixin:
 				"trade_count": "_trade_count",
 				"gain5": "_gain5",
 				"day_change": "_day_change",
-				"quality_score": "_quality_score",
+				"fundamental_grade": "_fundamental_grade",
 				"leader": "_vp15_rank",
 				"leader30": "_vp15_best30",
 			}

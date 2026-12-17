@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import math
+import re
 import tkinter as tk
 import webbrowser
 
@@ -9,15 +10,14 @@ import customtkinter as ctk
 
 from Lushan.app.theme_pool.report_content import PARSER, inline_spans, sections, source_catalog, stock_rows, diagnostic_summary, diagnostic_tone
 from Lushan.services.deepseek_report import safe_url
+from Lushan.ui.hover_kline import StockHoverKline
 from Lushan.ui.helpers import bind_wheel, wheel_units, daily_change_display
 from Lushan.ui.theme import CTkColors as C, FONT_FAMILY, ThemedText, c
 
 LINK = ("#176c9b", "#7cc9ef")
 SIGNAL_COLORS = {"positive": ("#08776c", "#61dac3"), "risk": ("#b93847", "#ff8d9a"),
                  "attention": ("#946009", "#edc173")}
-GRADE_COLORS = {"S": ("#c82336", "#ff5967"), "A": ("#be530f", "#ff9955"),
-                "B": ("#98690b", "#e2b546"), "C": ("#526b86", "#9fb3cc"),
-                "D": ("#277553", "#78bc9a"), "E": ("#754890", "#b99ccf")}
+from Lushan.ui.grade_colors import GRADE_COLORS
 NOTE = ("#fff8eb", "#29251e")
 ACTION_COLORS = {"买入": C.DANGER, "卖出": C.SUCCESS, "ST强平": C.SUCCESS, "持股": C.WARN, "观望": C.MUTED}
 ACTION_BG = {"买入": ("#fff0f0", "#3a252c"), "卖出": ("#e9f7f0", "#20382f"),
@@ -149,6 +149,7 @@ class RichBlock(ctk.CTkFrame):
 class ReportReader(ctk.CTkFrame):
     def __init__(self, parent):
         super().__init__(parent, fg_color=C.SHELL_BG, corner_radius=12)
+        self._price_preview = StockHoverKline(self)
         self._identity = None
         self._related_rows = None
         self._related_status = ""
@@ -273,6 +274,20 @@ class ReportReader(ctk.CTkFrame):
                 WrapLabel(card, row['advice'], text_color=C.TEXT).pack(fill="x", padx=12, pady=3)
             self._render_related_leaders(card, row)
 
+    def _bind_change(self, widget, stock, day, key, pattern=None):
+        if not stock.get("code") or not day:
+            return
+        target = dict(code=stock["code"], name=stock.get("name") or "", day=day, key=key or "", daily=True)
+        tag = None
+        if pattern:
+            tag = "stock_change"
+            for match in re.finditer(pattern, widget.get("1.0", "end-1c")):
+                widget.tag_add(tag, f"1.0+{match.start()}c", f"1.0+{match.end()}c")
+            if not widget.tag_ranges(tag):
+                return
+            widget.tag_configure(tag, underline=True)
+        self._price_preview.bind_value(widget, lambda: target, tag)
+
     def _render_related_leaders(self, parent, row):
         stocks = row.get('leader_cards', [])
         if not stocks:
@@ -291,7 +306,11 @@ class ReportReader(ctk.CTkFrame):
             label(head, f"{index + 1}  {stock['name']}", 14, bold=True).pack(side="left")
             change = stock['change_pct']
             text, color = daily_change_display(change / 100 if change is not None else None)
-            label(head, text, 15, color, True).pack(side="right", padx=(6, 0))
+            change_label = label(head, text, 15, color, True)
+            change_label.pack(side="right", padx=(6, 0))
+            if change is not None:
+                self._bind_change(change_label, stock, stock.get("market_date") or row.get("market_date"),
+                                  stock.get("model_key"))
             rank = stock['rank']
             rank_text = f"全市场 {rank:g} 名" if rank is not None and math.isfinite(rank) else '名次未记录'
             label(tile, f"{stock['code'] or '代码未记录'}  ·  {rank_text}", 11, C.MUTED).pack(anchor="w", padx=10)
@@ -748,7 +767,20 @@ class ReportReader(ctk.CTkFrame):
         cols = max(map(len, rows))
         for col in range(cols):
             table.grid_columnconfigure(col, weight=1, uniform="table")
+        snapshot = (self._report.get("evidence") or {}).get("snapshot") or {}
+        stocks = snapshot.get("stocks") or []
+        headers = ["".join(t.content for t in cell) for cell in rows[0]]
+        date_col = next((i for i, title in enumerate(headers) if title.strip() in ("行情日期", "交易日", "日期")), None)
+        changes = {i for i, title in enumerate(headers) if re.search(r"涨幅|涨跌幅|日涨跌", title)}
         for r, row in enumerate(rows):
+            stock = None
+            if r and changes:
+                cells = ["".join(t.content for t in cell) for cell in row]
+                matches = [s for s in stocks if any(
+                    (s.get("code") and s["code"] in cell) or (s.get("name") and s["name"] == cell)
+                    for cell in cells)]
+                if len(matches) == 1:
+                    stock = matches[0]
             for col in range(cols):
                 bg = "CARD_ALT_BG" if r == 0 or r % 2 == 0 else "CARD_BG"
                 cell = ctk.CTkFrame(table, fg_color=getattr(C, bg), corner_radius=0)
@@ -756,6 +788,14 @@ class ReportReader(ctk.CTkFrame):
                 block = RichBlock(cell, row[col] if col < len(row) else [], scroll=self.article,
                                    open_source=self._open_source, bg_key=bg, size=13)
                 block.pack(fill="x", padx=8, pady=8)
+                if stock and col in changes:
+                    day = (stock.get("market") or {}).get("date")
+                    if date_col is not None and date_col < len(cells):
+                        explicit = re.search(r"\d{4}-?\d{2}-?\d{2}", cells[date_col])
+                        if explicit:
+                            day = explicit.group()
+                    self._bind_change(block.text, stock, day,
+                                      snapshot.get("model_key"), r"[+-]?\d+(?:\.\d+)?%?")
                 if r == 0:
                     block.text.configure(font=(FONT_FAMILY, -round(13 * 1.3 * self._get_widget_scaling()), "bold"))
 
@@ -772,10 +812,12 @@ class ReportReader(ctk.CTkFrame):
             return "—" if value is None else f"{value * scale:.2f}{suffix}"
         if snapshot.get("report_kind") in ("stock", "opportunity"):
             market = snapshot["stocks"][0].get("market") or {}
-            self._paragraph(card, f"**行情 {market.get('date') or '缺失'}**  日涨跌 {fmt(market.get('day_change_pct'), '%')}  ·  "
+            quote = self._paragraph(card, f"**行情 {market.get('date') or '缺失'}**  日涨跌 {fmt(market.get('day_change_pct'), '%')}  ·  "
                             f"5日涨跌 {fmt(market.get('return_5d_pct'), '%')}  ·  换手 {fmt(market.get('turnover_pct'), '%')}  ·  "
                             f"成交额 {fmt(market.get('amount_cny'), '亿元', 1e-8)}  ·  较此前5日均额 {fmt(market.get('amount_vs_previous_5d'), '倍')}",
                             scroll=self.stocks, size=13)
+            self._bind_change(quote.text, snapshot["stocks"][0], market.get("date"), snapshot.get("model_key"),
+                              r"(?:日涨跌|5日涨跌)\s*[+-]?\d+(?:\.\d+)?%")
         headers = ["股票", "涨跌 / 换手", "成交额(亿)", "行情日期", "模型信号", "信号日期"] if is_theme else ["股票", "PE", "PE-TTM", "估值日期", "模型信号", "信号日期"]
         table = ctk.CTkFrame(card, fg_color=C.BORDER_SOFT, corner_radius=8)
         table.pack(fill="x", padx=16, pady=(10, 16))
@@ -806,6 +848,8 @@ class ReportReader(ctk.CTkFrame):
                     text.configure(font=(FONT_FAMILY, 13, "bold" if col == 0 else "normal"), anchor="w" if col == 0 else "center",
                                    justify="left" if col == 0 else "center")
                     text.pack(fill="both", expand=True, padx=8, pady=12)
+                    if is_theme and col == 1 and market.get("day_change_pct") is not None:
+                        self._bind_change(text, stock, market.get("date"), snapshot.get("model_key"))
             shown = end
             more.configure(text=f"继续显示 · 已显示 {shown}/{len(rows)} 只", state="normal" if shown < len(rows) else "disabled")
         more = ctk.CTkButton(card, text="继续显示", command=more_rows, fg_color=C.CARD_ALT_BG, text_color=C.TEXT)

@@ -451,6 +451,8 @@ class TrainingTab(RoundFlowMixin, MachineFlowMixin, TrainingDialogsMixin, ChartV
 	def _build_main_panel(self, parent: tk.Widget):
 		main_panel = ctk.CTkFrame(parent, fg_color=CTkColors.SHELL_BG)
 		parent.add(main_panel, minsize=560, width=1500, sticky="nsew")
+		from Lushan.ui.hover_kline import HoverKline
+		self._price_preview = HoverKline(self.parent)
 		self._build_chart_area(main_panel)
 		self._build_status_wrap(main_panel)
 		self._build_action_bar(main_panel)
@@ -467,6 +469,8 @@ class TrainingTab(RoundFlowMixin, MachineFlowMixin, TrainingDialogsMixin, ChartV
 		self.info_turnover_label = self._info_value_label(bar, self.info_turnover_var, CTkColors.TEXT, (0, 10))
 		self.interval_label = ctk.CTkLabel(bar, textvariable=self.interval_var, text_color=CTkColors.SUCCESS, fg_color=CTkColors.CHART_WRAP_BG, font=(FONT_FAMILY, 11, "bold"))
 		self.interval_label.pack(side=LEFT, pady=(0, 8))
+		for widget in (self.info_pct_label, self.info_change_label, self.interval_label):
+			self._price_preview.bind_value(widget, self._training_preview)
 		self.machine_info_label = ctk.CTkLabel(bar, textvariable=self.status_var, text_color=CTkColors.MUTED, fg_color=CTkColors.CHART_WRAP_BG, font=(FONT_FAMILY, 11))
 		self.machine_info_label.pack(side=RIGHT, pady=(0, 8))
 
@@ -487,6 +491,7 @@ class TrainingTab(RoundFlowMixin, MachineFlowMixin, TrainingDialogsMixin, ChartV
 			height=6, font=(FONT_FAMILY, 13, "bold"), wrap="word",
 			on_theme_change=self._apply_status_text_theme_tags)
 		self.status_text.pack(fill=X, padx=18)
+		self._price_preview.bind_value(self.status_text, self._training_preview, "interval_change")
 		self._apply_status_text_theme_tags()
 		self.status_text.configure(state=tk.DISABLED)
 
@@ -569,13 +574,22 @@ class TrainingTab(RoundFlowMixin, MachineFlowMixin, TrainingDialogsMixin, ChartV
 		self.status_text.configure(state=tk.NORMAL)
 		self.status_text.delete("1.0", tk.END)
 		for line_idx, chunks in enumerate(lines):
-			for text, tag in chunks:
-				self.status_text.insert(tk.END, text, tag)
+			for index, (text, tag) in enumerate(chunks):
+				interval = text.startswith("区间涨幅") or (index and chunks[index-1][0].startswith("区间涨幅"))
+				self.status_text.insert(tk.END, text, (tag, "interval_change") if interval else tag)
 			if line_idx != len(lines) - 1:
 				self.status_text.insert(tk.END, "\n", "normal")
 		self.status_text.configure(state=tk.DISABLED)
 
+	def _training_preview(self, day=None):
+		from Lushan.data.preview_bars import training_preview
+		visible = self.df_round if self.round_finished else self.df_round.iloc[:self.reveal_idx]
+		return training_preview(visible, self.action_log, finished=self.round_finished,
+			code=self.code, name=self.stock_name, day=day)
+
 	def _refresh_ui(self, action_log=None):
+		self._price_preview.hide()
+		self._chart_readout.reset()
 		visible = self.df_round.copy() if self.round_finished else self.df_round.iloc[:self.reveal_idx].copy()
 		self._refresh_price_readout(visible)
 

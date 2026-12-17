@@ -237,7 +237,7 @@ def open_stock_picker_dialog(
     """
     if stock_records is None:
         stock_records = list_stock_search_records()
-    result = {"code": initial_code}
+    result = {"code": None}
 
     dialog, card = create_styled_dialog(root, title=title, width=580, height=580)
 
@@ -245,7 +245,6 @@ def open_stock_picker_dialog(
         card,
         stock_records,
         initial_code=initial_code,
-        on_confirm=lambda code: result.update({"code": code}),
         allow_all_market=allow_all_market,
     )
     panel.pack(fill=BOTH, expand=True, padx=6, pady=6)
@@ -272,6 +271,6 @@ def open_stock_picker_dialog(
     finalize_styled_dialog(root, dialog, 580, 580, focus_widget=panel._query_entry)
     dialog.wait_window()
 
-    if on_confirm:
+    if on_confirm and result["code"] is not None:
         on_confirm(result.get("code"))
     return result.get("code")

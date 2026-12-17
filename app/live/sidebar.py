@@ -27,7 +27,7 @@ class LiveSidebarMixin:
 
 		Top:    全市场
 		Middle: user custom categories (scrollable when overflow) + add button
-		Bottom: 今日涨停 / 今日跌停 (pinned at bottom)
+		Bottom: 涨停复盘 / 涨跌停筛选 (pinned at bottom)
 		"""
 		# Outer frame.
 		self._sidebar_frame = ctk.CTkFrame(
@@ -52,18 +52,18 @@ class LiveSidebarMixin:
 		# --- BOTTOM section (pack FIRST with side=BOTTOM to pin it) ---
 		self._sidebar_bottom = ctk.CTkFrame(inner, fg_color=CTkColors.TOPBAR_BG)
 		self._sidebar_bottom.pack(side=BOTTOM, fill=X, pady=(0, 10))
-		ctk.CTkLabel(
-			self._sidebar_bottom, text="动态", fg_color=CTkColors.TOPBAR_BG,
-			text_color=CTkColors.MUTED, font=(FONT_FAMILY, 11)).pack(anchor="w", padx=12, pady=(4, 2))
-		CAT_FONT_INIT = (FONT_FAMILY, 13)
-		CAT_FONT_ACTIVE_INIT = (FONT_FAMILY, 13, "bold")
-		W_INIT = self._sidebar_width - 24
-		self._make_cat_button_in(
-			self._sidebar_bottom, "__up__", "今日涨停", CAT_FONT_INIT, CAT_FONT_ACTIVE_INIT, W_INIT,
-			deletable=False)
-		self._make_cat_button_in(
-			self._sidebar_bottom, "__down__", "今日跌停", CAT_FONT_INIT, CAT_FONT_ACTIVE_INIT, W_INIT,
-			deletable=False)
+		ctk.CTkButton(
+			self._sidebar_bottom, text="涨停复盘   ›", height=40,
+			font=(FONT_FAMILY, 15, "bold"), fg_color=CTkColors.BTN_PRIMARY_BG,
+			text_color=CTkColors.BTN_PRIMARY_TEXT, hover_color=CTkColors.BTN_PRIMARY_HOVER,
+			command=self._open_limit_review).pack(fill=X, padx=8, pady=(8, 6))
+		quick = ctk.CTkFrame(self._sidebar_bottom, fg_color="transparent")
+		quick.pack(fill=X, padx=4)
+		for key, label in (("__up__", "涨停"), ("__down__", "跌停")):
+			cell = ctk.CTkFrame(quick, fg_color="transparent")
+			cell.pack(side=LEFT, fill=X, expand=True)
+			self._make_cat_button_in(cell, key, label, (FONT_FAMILY, 13),
+				(FONT_FAMILY, 13, "bold"), 60, deletable=False)
 
 		# --- TOP section ---
 		self._sidebar_top = ctk.CTkFrame(inner, fg_color=CTkColors.TOPBAR_BG)
@@ -386,12 +386,14 @@ class LiveSidebarMixin:
 		result = open_stock_picker_dialog(
 			self.app.root, stock_records,
 			initial_code="",
-			allow_all_market=True,
+			allow_all_market=False,
 			title=f"添加股票到「{wl['name']}」")
 		if result is None or not result.strip():
 			return
 		code = result.strip()
-		self._watchlist.add_codes(self._active_category, [code])
+		if not self._watchlist.add_codes(self._active_category, [code]):
+			show_alert(self.app.root, "自选", f"{code} 已在「{wl['name']}」中", level="info")
+			return
 		self._apply_category_and_redraw()
 		show_alert(self.app.root, "已添加",
 			f"已将 {code} 添加到「{wl['name']}」", level="info")

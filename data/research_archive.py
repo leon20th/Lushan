@@ -54,6 +54,8 @@ class ResearchArchive:
         summary = dict(snapshot.get("pool_summary") or {})
         brief = " ".join(line.strip(" -*#") for line in report["body"].splitlines() if line.strip() and not line.startswith("#"))
         brief = re.sub(r"\[([^\]]+)\]\([^)]*\)", r"\1", brief)
+        if snapshot["report_kind"] == "fundamental":
+            summary["fundamental_grade"] = (report.get("rule_result") or {}).get("grade") or diagnostic_summary(report["body"])["grade"]
         summary["brief"] = re.sub(r"[\[【]网络\d+[\]】]|\*\*", "", brief)[:340]
         summary["leaders"] = "、".join(s["name"] for s in snapshot.get("leaders", []))
         with self._connect() as db:
@@ -114,3 +116,34 @@ class ResearchArchive:
                     return {"date": entry["report_date"], "body": report["body"][:7000],
                             "pool_summary": old.get("pool_summary"), "market_date": old.get("pool_date")}
         return None
+
+
+def fundamental_grades(root=None):
+    """Latest final grade by stock, including archives predating the summary field."""
+    from contextlib import closing
+    from Lushan.data.fundamental_research import SHARED_MODEL
+
+    path = (Path(root) if root else ThemeReportStore().root) / "archive.sqlite3"
+    if not path.is_file():
+        return {}
+    grades = {}
+    try:
+        with closing(sqlite3.connect(f"{path.as_uri()}?mode=ro", uri=True, timeout=.2)) as db:
+            for code, raw in db.execute(
+                """SELECT subject,summary FROM reports WHERE kind='fundamental' AND model_key=?
+                   ORDER BY report_date DESC,generated_at DESC,id DESC""", (SHARED_MODEL,)
+            ):
+                if code in grades:
+                    continue
+                try:
+                    summary = json.loads(raw)
+                    grade = summary.get("fundamental_grade")
+                    if "fundamental_grade" not in summary:
+                        match = re.search(r"综合评级[：:]\s*([SABCDE])(?=\s|级|$|[。，；（(])", summary.get("brief", ""))
+                        grade = match[1] if match else None
+                    grades[code] = grade if grade in tuple("SABCDE") else None
+                except (TypeError, ValueError, AttributeError):
+                    grades[code] = None
+    except sqlite3.Error:
+        return {}
+    return grades

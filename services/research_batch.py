@@ -16,7 +16,9 @@ from Lushan.services.fundamental_rules import generate_rule_report
 
 
 class ResearchRunner:
-    def __init__(self, archive=None):
+    def __init__(self, archive=None, center=None):
+        self.center = center
+        self.job = None
         self.archive = archive or ResearchArchive()
         self._lock = threading.RLock()
         self._fundamental_locks = {}
@@ -37,13 +39,23 @@ class ResearchRunner:
         except (OSError, ValueError):
             pass
 
-    def state(self):
+    def state(self, *, summary=False):
         with self._lock:
-            return deepcopy(self._state)
+            if not summary:
+                return deepcopy(self._state)
+            # UI polling only needs failures, not copies of thousands of stock records.
+            state = {k: v for k, v in self._state.items() if k != "items"}
+            if state.get("failed"):
+                state["items"] = [i for i in self._state["items"] if i["status"] == "failed"]
+            return deepcopy(state)
 
     def _update(self, *, persist=False, **values):
         with self._lock:
             self._state.update(values)
+            if self.job and "message" in values:
+                total = len(self._state["items"])
+                done = sum(self._state[k] for k in ("completed", "failed", "skipped"))
+                self.job.write(values["message"], fraction=done / total if total else None)
         if persist:
             # Serialize writers, but never hold the UI/state lock during disk I/O.
             with self._persist_lock:
@@ -76,18 +88,30 @@ class ResearchRunner:
                            "started_at": datetime.now(CN_TZ).isoformat(timespec="seconds"), "items": [],
                            "completed": 0, "failed": 0, "skipped": 0, "partial": "", "current": None, "active": {}, "concurrency": concurrency}
         self._update(persist=True)
+        self.job = self.center.start(label, self.cancel) if self.center else None
+        if self.job:
+            self.job.write(self._state["message"])
 
         def work():
+            status = "已完成"
             key = ""
             try:
                 requests = list(factory(self.cancel_event))
                 key = api_key() if any(s["report_kind"] != "fundamental" for s in requests) else ""
                 self.execute(requests, key=key, force=force, only_missing=only_missing, concurrency=concurrency)
+                if self._state["message"].startswith("队列暂停"):
+                    status = "已暂停"
+                elif self._state["failed"]:
+                    status = "部分失败" if self._state["completed"] or self._state["skipped"] else "失败"
             except ReportCancelled:
+                status = "已停止"
                 self._update(message="任务已停止，已完成报告保留；可再次点击一键补齐。")
             except Exception as exc:
+                status = "失败"
                 self._update(message=f"任务未完成：{(str(exc).replace(key, '[已隐藏]') if key else str(exc))}")
             finally:
+                if self.job:
+                    self.job.finish(status, self._state["message"])
                 self._update(running=False, current=None, partial="", active={}, persist=True)
 
         self._thread = threading.Thread(target=work, daemon=True, name="lushan-research-batch")
@@ -97,7 +121,7 @@ class ResearchRunner:
         self.cancel_event.set()
         self._update(message="正在停止当前任务，已成功报告保留…")
 
-    def ensure_fundamental(self, snapshot, *, key, collector, analyzer, progress, force=False):
+    def ensure_fundamental(self, snapshot, *, key, collector, analyzer, progress, force=False, checked=None):
         from Lushan.data.fundamental_research import check_fundamental, fundamental_snapshot
         from Lushan.app.theme_pool.report_content import diagnostic_summary
         import uuid
@@ -107,15 +131,18 @@ class ResearchRunner:
         with lock:
             check_cancel(self.cancel_event)
             now = datetime.now(CN_TZ)
-            old, fingerprint, decision = check_fundamental(self.archive, code, now)
+            old, fingerprint, decision = checked or check_fundamental(self.archive, code, now)
             report, updated = old, False
             error = None
             try:
                 if force or decision['needs_update']:
                     progress('更新基本面：' + ('手动重新生成' if force else '；'.join(decision['reasons'])))
                     fundamental = fundamental_snapshot(snapshot)
-                    fundamental["refresh_rule_inputs"] = bool(force or decision.get("new_events"))
-                    evidence = self._collect(collector, fundamental, progress)
+                    if checked is None:
+                        evidence = self._collect(collector, fundamental, progress)
+                    else:
+                        # The market job already bounds its own IO pool.
+                        evidence = collector(fundamental, cancel=self.cancel_event, progress=progress)
                     evidence['fundamental_baseline'] = fingerprint
                     evidence['fundamental_check'] = decision
                     report = generate_rule_report(evidence)
@@ -152,6 +179,100 @@ class ResearchRunner:
                 reference["body"] = reference["body"].split("## 完整评级规则与本次判定过程")[0]
             return report, reference, updated, error
 
+    def _market_fundamentals(self, snapshots, items, force):
+        """One market job. Only data fetching and independent writes use the IO pool."""
+        from functools import partial
+        from Lushan.data.event_insights import annotate
+        from Lushan.data.fundamental_inputs import collect_rule_evidence, local_materials
+        from Lushan.data.fundamental_research import check_fundamental
+        from Lushan.data.theme_report import DATASET, ROOT
+
+        cache = ROOT / "Lushan/.user_data/fundamental_data"
+        total = len(items)
+        counts = dict(done=0, skipped=0, failed=0)
+        last_save = time.monotonic()
+
+        def publish(stage, persist=False):
+            nonlocal last_save
+            if persist or time.monotonic() - last_save >= 2:
+                persist = True
+                last_save = time.monotonic()
+            self._update(completed=counts["done"], skipped=counts["skipped"], failed=counts["failed"],
+                         message=f"规则基本面 · {stage} · {sum(counts.values())}/{total} 股 · "
+                                 f"生成 {counts['done']} · 复用 {counts['skipped']} · 失败 {counts['failed']}",
+                         persist=persist)
+
+        def finish(i, status, **extra):
+            with self._lock:
+                items[i].update(status=status, **extra)
+                counts[status] += 1
+                if self.job and status == "failed":
+                    self.job.write(f"{items[i]['title']} · {extra.get('error')}", "fail")
+
+        def save(i, checked, collector):
+            report, _, updated, error = self.ensure_fundamental(
+                snapshots[i], key="", collector=collector, analyzer=None,
+                progress=lambda _: None, force=force, checked=checked)
+            if error:
+                raise RuntimeError(error)
+            return ("done" if updated else "skipped"), report["markdown_path"]
+
+        try:
+            with ThreadPoolExecutor(max_workers=8, thread_name_prefix="fundamental-io") as pool:
+                for start in range(0, total, 64):
+                    publish("汇总公告与新闻")
+                    batch, rows = [], []
+                    now = datetime.now(CN_TZ)
+                    for i in range(start, min(start + 64, total)):
+                        check_cancel(self.cancel_event)
+                        snapshot = snapshots[i]
+                        try:
+                            if snapshot.get("prepare_error"):
+                                raise ValueError(snapshot["prepare_error"])
+                            checked = check_fundamental(self.archive, snapshot["stock_code"], now)
+                            local = None
+                            if force or checked[2]["needs_update"]:
+                                local = local_materials(snapshot, DATASET, cache, now.date(),
+                                                        self.cancel_event, lambda _: None)
+                                anns, _, news, _ = local
+                                rows.extend(news)
+                                rows.extend(a for a in anns if a.get("text"))
+                            batch.append((i, checked, local))
+                        except ReportCancelled:
+                            raise
+                        except Exception as exc:
+                            finish(i, "failed", error=str(exc))
+                    check_cancel(self.cancel_event)
+                    publish(f"联合分析 {len(rows)} 条文本")
+                    notes = []
+                    engine = annotate(rows, notes, semantic=True) if rows else None
+                    if rows and not engine:
+                        engine = "unavailable"
+                    pending = {}
+                    for i, checked, local in batch:
+                        if self.cancel_event.is_set():
+                            break
+                        if local:
+                            local[3].extend(notes)
+                        collector = partial(collect_rule_evidence, now=now, local=local, engine=engine)
+                        pending[pool.submit(save, i, checked, collector)] = i
+                    publish("读取本地财务数据、评分与存档")
+                    while pending:
+                        completed, _ = wait(pending, timeout=1, return_when=FIRST_COMPLETED)
+                        for future in completed:
+                            i = pending.pop(future)
+                            try:
+                                status, path = future.result()
+                                finish(i, status, path=path)
+                            except ReportCancelled:
+                                self.cancel_event.set()
+                            except Exception as exc:
+                                finish(i, "failed", error=str(exc))
+                        publish("读取本地财务数据、评分与存档")
+                    check_cancel(self.cancel_event)
+        finally:
+            publish("已停止" if self.cancel_event.is_set() else "已处理", persist=True)
+
     def execute(self, snapshots, *, key, force=False, only_missing=False, concurrency=1,
                 collector=research_evidence, analyzer=generate_report):
         """优先级派发、有界并发；进度按研究对象隔离，每份结果独立存档。"""
@@ -161,11 +282,18 @@ class ResearchRunner:
             valid = [float(v) for v in values if isinstance(v, (int, float)) and math.isfinite(v)]
             return sum(sorted(valid)[:3]) / min(3, len(valid)) if valid else float("inf")
         snapshots = sorted(snapshots, key=priority)
+        market = (len(snapshots) > 1 and collector is research_evidence and
+                  all(s["report_kind"] == "fundamental" for s in snapshots))
+        if market:
+            snapshots = list({s.get("stock_code") or s["subject_id"]: s for s in snapshots}.values())
+            concurrency = 1
         items = [{"subject": s["subject_id"], "kind": s["report_kind"], "title": s["title"],
                   "status": "pending", "error": "", "model_key": s["model_key"],
                   "report_date": s["report_date"]} for s in snapshots]
         self._update(items=items, completed=0, failed=0, skipped=0, active={},
                      concurrency=concurrency, current=None, partial="", persist=True)
+        if market:
+            return self._market_fundamentals(snapshots, items, force)
         paused = threading.Event()
         pause_reason = []
 
@@ -194,6 +322,8 @@ class ResearchRunner:
             def progress(message):
                 with self._lock:
                     current["message"] = message
+                    if self.job and len(items) <= 10:
+                        self.job.write(f"{item['title']} · {message.replace(key, '[已隐藏]') if key else message}")
             def text(chunk):
                 with self._lock:
                     current["partial"] += chunk
@@ -244,6 +374,8 @@ class ResearchRunner:
                         pause_reason.append(item["error"])
             finally:
                 with self._lock:
+                    if self.job and item["status"] in ("failed", "done"):
+                        self.job.write(f"{item['title']} · {item.get('error') or '已存档'}")
                     self._state["active"].pop(subject, None)
                     if self._state.get("current") is current:
                         self._state.update(current=None, partial="")
@@ -256,10 +388,10 @@ class ResearchRunner:
                 while (index < len(items) and len(futures) < concurrency
                        and not paused.is_set() and not self.cancel_event.is_set()):
                     snapshot = snapshots[index]
-                    available = self.archive.available_today(snapshot) if only_missing else (
-                        None if force or snapshot.get("prepare_error") else self.archive.completed(snapshot))
-                    if snapshot['report_kind'] in ('fundamental', 'opportunity'):
-                        available = None
+                    available = None
+                    if snapshot["report_kind"] not in ("fundamental", "opportunity"):
+                        available = self.archive.available_today(snapshot) if only_missing else (
+                            None if force or snapshot.get("prepare_error") else self.archive.completed(snapshot))
                     if available:
                         with self._lock:
                             items[index]["status"] = "skipped"
@@ -293,5 +425,6 @@ class ResearchRunner:
 
 def runner_for(app):
     if not hasattr(app, "_research_runner"):
-        app._research_runner = ResearchRunner()
+        from Lushan.services.tasks import tasks_for
+        app._research_runner = ResearchRunner(center=tasks_for(app))
     return app._research_runner

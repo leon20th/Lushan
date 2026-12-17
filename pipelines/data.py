@@ -65,7 +65,7 @@ def update_market_data(project_root: str, python_bin: str, cancel_event, on_line
 					   c1430: bool = False):
 	"""按序执行 MARKET_DATA_SCRIPTS，输出经 *on_line(text, tag="")* 回显。
 
-	tag: "header" / "ok" / "fail"（与终端配色一致）。取消时 kill 当前子进程并返回；
+	tag: "header" / "ok" / "fail"。取消时 kill 当前子进程并返回；
 	脚本失败（非 0 退出）时打印 [FAIL] 并停止后续脚本。
 	c1430=True（盘中 14:30~15:00）：改走轻量盘中链 [m15 --c1430 → update_c1430]，
 	只更新今天 1430 快照所需（m15 今日 bar + kline/kline_1430 今天行），不跑全量。
@@ -101,11 +101,23 @@ def update_market_data(project_root: str, python_bin: str, cancel_event, on_line
 			cwd=project_root,
 			start_new_session=(os.name == 'posix'),
 			env={**os.environ, "PYTHON_BIN": python_bin, **gpu_env})
+		# A silent subprocess may block readline indefinitely. Monitor cancellation
+		# independently and let just one thread stop the process group.
+		import threading
+		finished = threading.Event()
+		stopped = threading.Event()
+		def watch_cancel():
+			while not finished.wait(.2):
+				if cancel_event.is_set():
+					stopped.set()
+					_stop_update_process(proc)
+					return
+		watcher = threading.Thread(target=watch_cancel, daemon=True)
+		watcher.start()
 		try:
 			for raw in proc.stdout:
 				if cancel_event.is_set():
-					_stop_update_process(proc)
-					return
+					break
 				line = raw.decode("utf-8", errors="replace")
 				if "\r" in line:
 					clean = line.split("\r")[-1].rstrip("\n")
@@ -115,10 +127,19 @@ def update_market_data(project_root: str, python_bin: str, cancel_event, on_line
 					on_line(line.rstrip("\n"))
 			proc.wait()
 		except BaseException:
-			_stop_update_process(proc)
+			finished.set()
+			watcher.join()
+			if not cancel_event.is_set():
+				_stop_update_process(proc)
 			raise
 		finally:
+			finished.set()
+			watcher.join()
 			proc.stdout.close()
+		if cancel_event.is_set():
+			if not stopped.is_set():
+				_stop_update_process(proc)
+			return
 		if proc.returncode == 0:
 			on_line(f"  [OK] {label}", "ok")
 		else:

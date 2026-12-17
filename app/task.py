@@ -36,9 +36,7 @@ class KlineBootCampApp:
 
 		self.training_tab = None
 		self.live_tab = None
-		self.quality_tab = None
 		self._training_tab_loaded = False
-		self._quality_tab_loaded = False
 
 		# Theme toggle button (CTk — auto-adapts to current mode)
 		initial_mode = ctk.get_appearance_mode().lower()
@@ -128,7 +126,7 @@ class KlineBootCampApp:
 
 		# 分阶段建界面（2026-12-13）：原来 _build_ui 一次阻塞 ~10s，启动画面
 		# 完全不重绘（WSLg 下表现为白屏/卡死）；拆成 骨架 → 训练页 → 实盘页
-		# 三段，段间让出事件循环给启动画面重绘；质量分页改为首次切换时懒建。
+		# 三段，段间让出事件循环给启动画面重绘。
 		def _step4():
 			_guard(self._build_ui)                 # 骨架：tab 栏 + 内容容器
 			_paint(0.65, "正在加载训练页...")
@@ -252,11 +250,11 @@ class KlineBootCampApp:
 		DataManager().load_all()
 
 	def _build_ui(self):
-		"""建界面骨架：tab 栏 + 三个内容容器（重活 tab 由启动步骤分步构建）。"""
+		"""建界面骨架：tab 栏 + 两个内容容器（重活 tab 由启动步骤分步构建）。"""
 		from Lushan.ui.theme import CTkColors, FONT_FAMILY
 
 		# --- Chrome-style tab bar ---
-		self._tab_names = ["实盘", "训练", "质量分"]
+		self._tab_names = ["实盘", "训练"]
 		self._current_tab = "实盘"
 		self._tab_buttons = {}
 		self._tab_views = {}
@@ -286,22 +284,37 @@ class KlineBootCampApp:
 			btn.pack(side="left", padx=(0, 2))
 			self._tab_buttons[name] = btn
 
+		from Lushan.services.tasks import tasks_for
+		center = tasks_for(self)
+		indicator = ctk.CTkButton(self._tab_btn_row, text="任务", width=82, height=30,
+								  fg_color="transparent", hover_color=CTkColors.CARD_ALT_BG,
+								  text_color=CTkColors.ACCENT_TEXT, font=(FONT_FAMILY, 13, "bold"),
+								  command=lambda: center.show(self.root))
+		def update_indicator():
+			count = sum(job.end_time is None for job in center.tasks())
+			if count:
+				indicator.configure(text=f"任务 · {count}")
+				if not indicator.winfo_manager():
+					indicator.pack(side="left", padx=8)
+			else:
+				indicator.pack_forget()
+			self.root.after(1000, update_indicator)
+		update_indicator()
+		self.root.bind("<Control-j>", lambda event: center.show(self.root), add="+")
+
 		# Content area（2026-12-13 用户令：去掉标签页下方的 3px 强调色横线）。
 		self._tab_content_frame = ctk.CTkFrame(self.root, fg_color=CTkColors.TAB_ACTIVE_BG, corner_radius=0)
 		self._tab_content_frame.pack(fill="both", expand=True)
 
 		# Create views for each tab（题材池 = 实盘页子页面，无独立视图）。
-		for name in ("实盘", "训练", "质量分"):
+		for name in self._tab_names:
 			view = ctk.CTkFrame(self._tab_content_frame, fg_color=CTkColors.TAB_ACTIVE_BG, corner_radius=0)
 			self._tab_views[name] = view
 
 		self.live_tab_view = self._tab_views["实盘"]
 		self.training_tab_view = self._tab_views["训练"]
-		self.quality_tab_view = self._tab_views["质量分"]
 
 		# 重活 tab 不在骨架里建（见 _build_training_tab/_build_live_tab）。
-		self.quality_tab = None
-		self._quality_tab_loaded = False
 
 		# Show initial tab.
 		self._tab_views["实盘"].pack(fill="both", expand=True)
@@ -321,25 +334,15 @@ class KlineBootCampApp:
 		from Lushan.app.live import LiveTab
 		self.live_tab = LiveTab(self.live_tab_view, self)
 
-	def _ensure_quality_tab_loaded(self):
-		"""质量分 tab 懒建（首次切到该 tab 才构建；含它自己的实盘行加载，~4s）。"""
-		if self._quality_tab_loaded:
-			return
-		self._quality_tab_loaded = True
-		from Lushan.app.live_quality import QualityTab
-		self.quality_tab = QualityTab(self.quality_tab_view, self)
-
 	def _switch_tab(self, name: str):
 		"""Switch to the named tab (Chrome-style)."""
 		if name == self._current_tab:
 			return
 		from Lushan.ui.navigation import dismiss_action_menu
 		dismiss_action_menu(self.root)
-		for attribute in ("live_tab", "quality_tab"):
-			view = getattr(self, attribute, None)
-			if view is not None:
-				view._close_toolbar_menu()
-				view._close_select_panel()
+		if self.live_tab is not None:
+			self.live_tab._close_toolbar_menu()
+			self.live_tab._close_select_panel()
 		# Unpack old.
 		self._tab_views[self._current_tab].pack_forget()
 		# Deactivate old button.
@@ -358,9 +361,6 @@ class KlineBootCampApp:
 			text_color=CTkColors.TEXT,
 		)
 		self._tab_views[name].pack(fill="both", expand=True)
-		# 质量分 tab 懒建：首次切入才构建（启动期不做）。
-		if name == "质量分":
-			self._ensure_quality_tab_loaded()
 		# Trigger lazy load for training tab.
 		if name == "训练":
 			self._ensure_training_tab_loaded()

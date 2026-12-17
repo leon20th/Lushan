@@ -86,7 +86,7 @@ def open_live_config_dialog(parent, live_config, all_series, on_saved=None,
                             baseline_series=None, title="选择其他模型"):
     """打开详细配置面板。all_series=扫描目录（models/）系列；baseline_series=基线档案
     （baseline_models/）系列（两个 tab 分开展示，勾选合并保存）；on_saved=保存后回调。
-    title=面板标题（质量分 tab 传入自己的标题，与实盘分开）。
+    title=面板标题。
     实盘口径编辑在「更新实盘」弹窗内（见 live/profile_editor.py）。"""
     # 高度传小值：真实高度在 finalize 时按内容需求高自适应（fit 取 max(内容高,此值)）。
     dialog, card = create_styled_dialog(parent, title=title, width=820, height=300)

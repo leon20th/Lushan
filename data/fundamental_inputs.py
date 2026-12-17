@@ -1,4 +1,4 @@
-"""规则基本面资料：本地估值/全公告 + 有界、可缓存的结构化财务补采。"""
+"""规则基本面资料：本地估值/全公告 + 全市场结构化财务快照。"""
 from copy import deepcopy
 from datetime import datetime, timedelta
 import hashlib
@@ -13,6 +13,8 @@ from functools import lru_cache
 
 import polars as pl
 import requests
+
+from AshareData.datautils.dataloaders.fundamentals import market_snapshot, stock_index
 
 from Lushan.data.theme_report import DATASET, CN_TZ, ROOT, check_cancel, clean_text, date_text, finite, load_news
 
@@ -30,9 +32,10 @@ PATTERNS = (
     ("business", r"合同|订单|中标|产能|项目|产品|业务|收购|出售|投资|战略"),
 )
 _CACHE_LOCK = threading.Lock()
-_REQUEST_LOCK = threading.Lock()
+_REQUEST_LOCK = [threading.Lock(), threading.Lock()]
+_PE_LOCK = threading.Lock()
 _UNIVERSE_LOCK = threading.Lock()
-_LAST_REQUEST = 0.0
+_LAST_REQUEST = [0.0, 0.0]
 _DISABLED = {}
 _SCHEMA = 1
 
@@ -63,14 +66,15 @@ def _atomic(path, data):
         temp.unlink(missing_ok=True)
 
 
-def _throttle(cancel):
-    global _LAST_REQUEST
-    with _REQUEST_LOCK:
-        while time.monotonic() - _LAST_REQUEST < .55:
+def _throttle(cancel, provider):
+    # Eastmoney and Tushare have independent limits.
+    source = int(provider == "finance")
+    with _REQUEST_LOCK[source]:
+        while time.monotonic() - _LAST_REQUEST[source] < .55:
             check_cancel(cancel)
             time.sleep(.05)
         check_cancel(cancel)
-        _LAST_REQUEST = time.monotonic()
+        _LAST_REQUEST[source] = time.monotonic()
 
 
 def _token():
@@ -82,7 +86,9 @@ def _token():
 
 
 def _fetch(provider, code, cancel):
-    _throttle(cancel)
+    _throttle(cancel, provider)
+    if _DISABLED.get(provider, 0) > time.monotonic():
+        raise ValueError("数据接口权限或频率限制")
     if provider == "finance":
         response = requests.get("https://datacenter-web.eastmoney.com/api/data/v1/get", params={
             "reportName": "RPT_F10_FINANCE_MAINFINADATA", "columns": "ALL",
@@ -170,14 +176,28 @@ def all_announcements(dataset, code, today):
     return sorted(result, key=lambda r: (r["date"], r["id"]), reverse=True), ""
 
 
+@lru_cache(maxsize=1)
+def _pe_history(path, mtime_ns, size, today):
+    frame = (pl.scan_parquet(path)
+             .filter(pl.col("date").is_between(int((today - timedelta(days=1095)).strftime("%Y%m%d")),
+                                               int(today.strftime("%Y%m%d"))))
+             .select(pl.col("code").cast(pl.String), "date", "pe", "pe_ttm")
+             .collect())
+    return frame.partition_by("code", as_dict=True, include_key=False)
+
+
 def valuation_history(dataset, code, today):
     path = Path(dataset) / "kline_data/daily_kline_ts/_aux/pe.parquet"
     try:
         aliases = [code, f"sh.{code}", f"sz.{code}", f"bj.{code}", f"{code}.SH", f"{code}.SZ", f"{code}.BJ"]
-        rows = (pl.scan_parquet(path).filter(pl.col("code").cast(pl.String).is_in(aliases)
-                & (pl.col("date") <= int(today.strftime("%Y%m%d")))
-                & (pl.col("date") >= int((today - timedelta(days=1095)).strftime("%Y%m%d"))))
-                .select("date", "pe", "pe_ttm").sort("date").unique(subset=["date"], keep="last", maintain_order=True).collect().to_dicts())
+        stamp = path.stat()
+        with _PE_LOCK:
+            groups = _pe_history(path, stamp.st_mtime_ns, stamp.st_size, today)
+        parts = [groups[(alias,)] for alias in aliases if (alias,) in groups]
+        if not parts:
+            return {}, []
+        rows = (pl.concat(parts).sort("date").unique(subset=["date"], keep="last", maintain_order=True)
+                .to_dicts())
         if not rows:
             return {}, []
         latest = rows[-1]
@@ -199,17 +219,39 @@ def _market_pe(path, mtime_ns, size, cutoff):
     return {re.search(r"\d{6}", r["code"]).group(): r for r in rows if re.search(r"\d{6}", r["code"])}
 
 
+@lru_cache(maxsize=2)
+def _industries(cache, today, stamp):
+    if isinstance(stamp, Path):
+        master = ({"ts_code":code, "industry":industry}
+                  for code, (day, _, industry) in stock_index(stamp).items() if day <= today.isoformat())
+        status = {"provider":"stock_basic", "error":"", "cache_file":str(stamp/"stocks.parquet")}
+    else:
+        master, status = cached_rows("stock_basic", "_universe", today, cache, online=False)
+    industries, members = {}, {}
+    for row in master:
+        industry, code = row.get("industry"), row["ts_code"][:6]
+        industries[code] = industry
+        if industry:
+            members.setdefault(industry, []).append(code)
+    return industries, members, status
+
+
 def add_industry_valuation(valuation, code, dataset, today, cache, cancel, online):
+    path = Path(cache) / "stock_basic/_universe.json"
     with _UNIVERSE_LOCK:
-        master, status = cached_rows("stock_basic", "_universe", today, cache, cancel, online)
-    industry = next((r.get("industry") for r in master if str(r.get("ts_code", "")).startswith(code + ".")), None)
+        if online:
+            cached_rows("stock_basic", "_universe", today, cache, cancel, True)
+        directory = Path(dataset) / "built_data/fundamentals/current"
+        stamp = directory.resolve() if directory.exists() else path.stat().st_mtime_ns if path.exists() else 0
+        industries, members, status = _industries(cache, today, stamp)
+    industry = industries.get(code)
     valuation.update(industry=industry, peer_count=0, industry_percentile=None)
     path = Path(dataset) / "kline_data/daily_kline_ts/_aux/pe.parquet"
     try:
         stamp = path.stat()
-        market = _market_pe(str(path), stamp.st_mtime_ns, stamp.st_size, int(today.strftime("%Y%m%d")))
-        peers = [market.get(str(r["ts_code"])[:6]) for r in master
-                 if industry and r.get("industry") == industry and not str(r["ts_code"]).startswith(code + ".")]
+        with _PE_LOCK:
+            market = _market_pe(str(path), stamp.st_mtime_ns, stamp.st_size, int(today.strftime("%Y%m%d")))
+        peers = [market.get(peer) for peer in members.get(industry, ()) if peer != code]
         values = [r["pe_ttm"] for r in peers if r and date_text(r["date"]) == valuation.get("date")
                   and finite(r.get("pe_ttm")) is not None and r["pe_ttm"] > 0]
         pe = valuation.get("pe_ttm")
@@ -237,18 +279,47 @@ def known_rows(rows, today, notice="ann_date", period="end_date"):
     return [v[2] for _, v in sorted(selected.items(), reverse=True)]
 
 
-def collect_rule_evidence(snapshot, *, dataset=DATASET, cache=None, cancel=None, progress=lambda _: None, now=None, online=True):
+def local_materials(snapshot, dataset, cache, today, cancel, progress):
+    code = snapshot["stock_code"]
+    warnings = []
+    check_cancel(cancel)
+    anns, ann_error = all_announcements(dataset, code, today)
+    from Lushan.data.fundamental_risks import read_risk_bodies
+    from Lushan.data.material_events import SIGNAL
+    news = load_news(Path(dataset), [], [snapshot["stocks"][0]["name"], code], today, warnings,
+                     limit=200, priority=SIGNAL.search)
+    progress("核对诉讼、监管及担保专项公告…")
+    from Lushan.data.event_insights import attach_sina
+    read_risk_bodies(anns, cache, cancel, False, news=news)
+    attach_sina(dataset, anns, today, warnings)
+    return anns, ann_error, news, warnings
+
+
+def collect_rule_evidence(snapshot, *, dataset=DATASET, cache=None, cancel=None, progress=lambda _: None, now=None, online=False, local=None, engine=None):
     now = now or datetime.now(CN_TZ)
     today = now.date()
     code = snapshot["stock_code"]
     ts_code = code + (".SH" if code.startswith("6") else ".BJ" if code.startswith(("4", "8", "9")) else ".SZ")
     cache = Path(cache) if cache else ROOT / "Lushan/.user_data/fundamental_data"
+    if local is None:
+        local = local_materials(snapshot, dataset, cache, today, cancel, progress)
     warnings, providers, tables = [], {}, {}
-    for provider in ("finance", "fina_audit", "dividend", "pledge_stat", "forecast"):
+    snapshot_data = market_snapshot(dataset, code, today)
+    if snapshot_data:
+        checked, digest, tables = snapshot_data
+        if checked < today.isoformat():
+            warnings.append(f"基本面数据更新至 {checked}")
+    else:
+        digest = None
+        warnings.append("暂无全市场财务快照，使用本地历史缓存，请更新行情数据")
+    for provider in ("finance", "fina_audit", "dividend", "pledge_stat", "forecast", "daily_basic"):
         check_cancel(cancel)
-        progress("补齐规则基本面资料：" + provider)
-        tables[provider], providers[provider] = cached_rows(provider, ts_code, today, cache, cancel, online, force=bool(snapshot.get("refresh_rule_inputs")))
-        if providers[provider]["error"]:
+        if snapshot_data:
+            providers[provider] = dict(provider=provider, checked_date=checked,
+                                       error="" if tables[provider] else "本期暂无记录")
+        else:
+            tables[provider], providers[provider] = cached_rows(provider, ts_code, today, cache, cancel, False)
+        if providers[provider]["error"] and provider != "daily_basic":
             warnings.append(provider + "：" + providers[provider]["error"])
     financial = known_rows(tables["finance"], today, "NOTICE_DATE", "REPORT_DATE")
     audit = known_rows(tables["fina_audit"], today)
@@ -261,31 +332,28 @@ def collect_rule_evidence(snapshot, *, dataset=DATASET, cache=None, cancel=None,
     pledge.sort(key=lambda r: _day(r["end_date"]), reverse=True)
     dividends = [r for r in tables["dividend"] if _day(r.get("ann_date")) and _day(r["ann_date"]) <= today.isoformat()]
     snapshot = deepcopy(snapshot)
-    refresh_inputs = bool(snapshot.pop("refresh_rule_inputs", False))
+    snapshot.pop("refresh_rule_inputs", None)
     valuation, history = valuation_history(dataset, code, today)
-    # Supplement unavailable PE with verifiable alternative valuation ratios.
-    if not valuation.get("pe_ttm") or valuation["pe_ttm"] <= 0:
-        daily, providers["daily_basic"] = cached_rows("daily_basic", ts_code, today, cache, cancel, online,
-                                                    force=refresh_inputs)
-        daily = [r for r in daily if _day(r.get("trade_date")) and _day(r["trade_date"]) <= today.isoformat()]
-        row = max(daily, key=lambda r: _day(r["trade_date"]), default={})
-        if row:
-            valuation.update(alternative_date=_day(row["trade_date"]), pb=finite(row.get("pb")),
+    daily = [r for r in tables["daily_basic"] if _day(r.get("trade_date")) and _day(r["trade_date"]) <= today.isoformat()]
+    row = max(daily, key=lambda r: _day(r["trade_date"]), default={})
+    if row:
+        trade_day = _day(row["trade_date"])
+        if trade_day > valuation.get("date", ""):
+            valuation = dict(date=trade_day, pe=finite(row.get("pe")), pe_ttm=finite(row.get("pe_ttm")),
+                             source="Tushare daily_basic", history_percentile=None)
+        if not valuation.get("pe_ttm") or valuation["pe_ttm"] <= 0:
+            valuation.update(alternative_date=trade_day, pb=finite(row.get("pb")),
                              ps_ttm=finite(row.get("ps_ttm")), alternative_source="Tushare daily_basic")
-        if providers["daily_basic"]["error"]:
-            warnings.append("替代估值：" + providers["daily_basic"]["error"])
-    providers["stock_basic"] = add_industry_valuation(valuation, code, dataset, today, cache, cancel, online)
+    elif not valuation.get("pe_ttm") or valuation["pe_ttm"] <= 0:
+        warnings.append("替代估值：缺少 PB 和 PS-TTM")
+    providers["stock_basic"] = add_industry_valuation(valuation, code, dataset, today, cache, cancel, False)
     if providers["stock_basic"]["error"]:
         warnings.append("行业分类：" + providers["stock_basic"]["error"])
-    anns, ann_error = all_announcements(dataset, code, today)
-    from Lushan.data.fundamental_risks import read_risk_bodies, reviewed_events, candidate
+    from Lushan.data.fundamental_risks import reviewed_events, candidate
     from Lushan.data.material_events import SIGNAL
-    news = load_news(Path(dataset), [], [snapshot["stocks"][0]["name"], code], today, warnings,
-                     limit=200, priority=SIGNAL.search)
-    progress("核对诉讼、监管及担保专项公告…")
-    from Lushan.data.event_insights import attach_sina, summarize
-    read_risk_bodies(anns, cache, cancel, False, news=news)
-    attach_sina(dataset, anns, today, warnings)
+    from Lushan.data.event_insights import summarize
+    anns, ann_error, news, notes = local
+    warnings.extend(notes)
     events = reviewed_events(code, today.isoformat())
     if ann_error:
         warnings.append(ann_error)
@@ -305,12 +373,12 @@ def collect_rule_evidence(snapshot, *, dataset=DATASET, cache=None, cancel=None,
     # Stable across repeat checks, while changes in normalized source data trigger new archives.
     fingerprint = hashlib.sha256(json.dumps({k: v for k, v in inputs.items() if k != "providers"}, sort_keys=True, ensure_ascii=False).encode()).hexdigest()
     evidence = {"generated_at": now.isoformat(), "snapshot": snapshot, "news": news, "warnings": warnings,
-            "rule_inputs": inputs, "rule_input_hash": fingerprint, "reviewed_risk_events": events,
+            "rule_inputs": inputs, "market_digest": digest, "rule_input_hash": fingerprint, "reviewed_risk_events": events,
             "coverage": {"pool_stocks": 1, "focus_stocks": 1, "news": len(news), "pe_records": int(bool(valuation.get("date"))),
                          "pe_ttm_usable": int((valuation.get("pe_ttm") or 0) > 0), "model_signals": 0,
                          "announcement_stocks": int(bool(anns)), "announcement_bodies": sum(bool(a.get("text")) for a in anns)},
             "data_notes": ["本地事件模型仅筛查文本线索，规则体检不调用云端大模型。按主体、事件、来源和日期自动限制评级，普通关键词仅提示。规则筛查可能漏报或误报，具体进展见原文。",
                            "结构化数据按披露日和报告期过滤；数据源覆盖不是全文核验。",
                            "本地公告展示近550天，新闻近30天最多200条；每类完整资料在资料来源中查看。"]}
-    summarize(evidence)
+    summarize(evidence, engine=engine)
     return evidence

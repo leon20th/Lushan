@@ -9,6 +9,7 @@ import uuid
 from pathlib import Path
 from typing import List, Optional
 
+from AshareData.utils.exchanges_utils.stock_utils import extract_bare_stock_code
 from env_setting import ROOT
 from AshareData.utils.log_util import get_logger
 
@@ -18,6 +19,15 @@ WATCHLIST_FILE = (
     Path(ROOT) / "Lushan"
     / ".user_data" / "watchlists.json"
 )
+
+
+def _unique_codes(codes, existing=()):
+    seen = {extract_bare_stock_code(c) for c in existing}
+    for code in codes:
+        key = extract_bare_stock_code(code)
+        if key and key not in seen:
+            seen.add(key)
+            yield code.strip()
 
 
 class WatchlistStore:
@@ -49,6 +59,9 @@ class WatchlistStore:
         except Exception:
             return {"watchlists": []}
 
+    def reload(self):
+        self.data = self._load()
+
     def save(self):
         self.path.parent.mkdir(parents=True, exist_ok=True)
         with self.path.open("w", encoding="utf-8") as f:
@@ -71,7 +84,7 @@ class WatchlistStore:
         wl = {
             "id": f"wl_{uuid.uuid4().hex[:8]}",
             "name": name.strip(),
-            "codes": list(codes or []),
+            "codes": list(_unique_codes(codes or [])),
         }
         self.data.setdefault("watchlists", []).append(wl)
         self.save()
@@ -97,22 +110,24 @@ class WatchlistStore:
         """Replace all codes in a watchlist."""
         wl = self.get(wl_id)
         if wl:
-            wl["codes"] = list(codes)
+            wl["codes"] = list(_unique_codes(codes))
             self.save()
 
-    def add_codes(self, wl_id: str, codes: List[str]):
-        """Append codes (deduplicated), preserving existing order."""
+    def add_codes(self, wl_id: str, codes: List[str]) -> int:
+        """Return the number of new stocks, preserving input order."""
         wl = self.get(wl_id)
-        if wl:
-            existing = set(wl.get("codes", []))
-            new_codes = [c for c in codes if c not in existing]
-            wl["codes"] = wl.get("codes", []) + new_codes
+        if not wl:
+            return 0
+        new_codes = list(_unique_codes(codes, wl.get("codes", [])))
+        if new_codes:
+            wl.setdefault("codes", []).extend(new_codes)
             self.save()
+        return len(new_codes)
 
     def remove_codes(self, wl_id: str, codes: List[str]):
         """Remove specific codes from a watchlist."""
         wl = self.get(wl_id)
         if wl:
-            remove_set = set(codes)
-            wl["codes"] = [c for c in wl.get("codes", []) if c not in remove_set]
+            remove_set = {extract_bare_stock_code(c) for c in codes}
+            wl["codes"] = [c for c in wl.get("codes", []) if extract_bare_stock_code(c) not in remove_set]
             self.save()

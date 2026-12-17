@@ -91,7 +91,7 @@ class LiveTableMenuMixin:
 		).pack(anchor="w", padx=20, pady=(18, 10))
 
 		# --- Existing watchlist list ---
-		wl_frame = ctk.CTkFrame(card, fg_color=CTkColors.CARD_BG)
+		wl_frame = ctk.CTkScrollableFrame(card, height=136, fg_color=CTkColors.CARD_BG)
 		wl_frame.pack(fill=BOTH, expand=True, padx=20, pady=(0, 10))
 
 		wl_selected: list = [None]  # mutable container for closure
@@ -144,22 +144,27 @@ class LiveTableMenuMixin:
 				if new_name in existing_names:
 					status_var.set(f"分类名「{new_name}」已存在，请换一个名称。")
 					return
-				wl = self._watchlist.create(new_name)
-				self._watchlist.add_codes(wl["id"], codes)
+				wl = self._watchlist.create(new_name, codes)
 				dialog.destroy()
 				self._refresh_sidebar_categories()
 				show_alert(self.app.root, "加入自选",
-					f"已创建「{new_name}」并加入 {len(codes)} 只股票", level="info")
+					f"已创建「{new_name}」并加入 {len(wl['codes'])} 只股票", level="info")
 				return
 			if wl_selected[0] is None:
 				status_var.set("请选择一个自选分类，或输入新分类名称。")
 				return
-			self._watchlist.add_codes(wl_selected[0], codes)
 			wl = self._watchlist.get(wl_selected[0])
+			if not wl:
+				status_var.set("该分类已删除，请重新打开自选列表。")
+				return
+			added = self._watchlist.add_codes(wl["id"], codes)
+			if not added:
+				status_var.set(f"所选股票已在「{wl['name']}」中。")
+				return
 			dialog.destroy()
 			self._refresh_sidebar_categories()
 			show_alert(self.app.root, "加入自选",
-				f"已加入「{wl['name']}」，共 {len(codes)} 只股票", level="info")
+				f"已加入「{wl['name']}」，新增 {added} 只股票", level="info")
 
 		btn_row = ctk.CTkFrame(card, fg_color=CTkColors.CARD_BG)
 		btn_row.pack(fill=X, padx=20, pady=(10, 16))

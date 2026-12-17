@@ -43,6 +43,8 @@ class StockListMixin:
 		self._stock_canvas.bind("<Control-a>", self._select_all_stocks)
 		self._stock_canvas.bind("<Motion>", self._on_stock_hover)
 		self._stock_canvas.bind("<Leave>", self._on_stock_leave)
+		from Lushan.ui.hover_kline import StockHoverKline
+		self._price_preview = StockHoverKline(self.parent, self._stock_canvas, self.store, lambda: self.model_key)
 		self._hover_idx = -1
 		bind_wheel(self._stock_canvas, self._on_stock_scroll)
 		bind_resize_redraw(self._stock_canvas, self._draw_stock_list)
@@ -231,6 +233,7 @@ class StockListMixin:
 				fill=code_fg, font=(FONT_FAMILY, 8))
 			self._stock_canvas.create_text(
 				270, y + 18, anchor="e", text=ret_text,
+				tags=("day_change", code, name or code) if row.get("day_change") is not None else (),
 				fill=ret_fg, font=(FONT_FAMILY, 11, "bold"))
 			self._stock_canvas.create_line(0, y + row_h, 280, y + row_h, fill=c(CTkColors.BORDER_SOFT))
 

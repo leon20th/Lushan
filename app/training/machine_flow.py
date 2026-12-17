@@ -73,6 +73,8 @@ class MachineFlowMixin:
 			self._refresh_machine_status_ui()
 			return self.app.machine.prediction
 		batch = self.round_batch
+		from Lushan.services.tasks import tasks_for
+		task = tasks_for(self.app).start(f"训练预测 · {self.code}")
 
 		def _worker():
 			# 纯计算线程：绝不调用任何 Tk API（跨线程 tk.call 要靠主线程事件循环转发，
@@ -80,7 +82,10 @@ class MachineFlowMixin:
 			try:
 				self.app.machine.ensure_prediction(batch, force=force, round_key=key)
 			except Exception as exc:
+				task.finish("失败", str(exc))
 				logger.warning("machine prediction failed for %s: %s", key, exc)
+			else:
+				task.finish()
 
 		worker = threading.Thread(target=_worker, daemon=True)
 		self._machine_job = (key, worker)

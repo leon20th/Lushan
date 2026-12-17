@@ -6,7 +6,7 @@ from Lushan.data.fundamental_inputs import CATEGORIES, _day
 from Lushan.data.theme_report import finite
 from Lushan.data.report_grades import GRADES, SCALE, score_grade as _grade
 
-RULE_VERSION = "fundamental-rules-v7-impact"
+RULE_VERSION = "fundamental-rules-v8-tushare"
 SOURCE_LABELS = {"财务-growth": "盈利财务指标", "财务-safety": "现金流与偿债指标", "财务-business": "经营效率指标"}
 
 
@@ -78,7 +78,7 @@ def score_evidence(evidence):
 
     def source(identity, category, title, row, day, url, note="结构化数据；单位和字段保留供复核"):
         sources.append({"id": identity, "kind": "结构化数据", "category": category, "title": title,
-                        "date": _day(day), "publisher": "东方财富" if identity.startswith("财务") else "本地估值" if identity == "估值" else "Tushare",
+                        "date": _day(day), "publisher": latest.get("SOURCE", "东方财富") if identity.startswith("财务") else "本地估值" if identity == "估值" else "Tushare",
                         "url": url, "text": _source_text(identity, row), "note": note})
         categories[category]["materials"].append(identity)
         return identity
@@ -97,6 +97,8 @@ def score_evidence(evidence):
     prev_period = str(int(period[:4]) - 1) + period[4:] if period else ""
     previous = next((r for r in rows if _day(r.get("REPORT_DATE")) == prev_period), {})
     finance_url = "https://data.eastmoney.com/stockdata/" + evidence["snapshot"]["stock_code"] + ".html"
+    if latest.get("SOURCE") == "Tushare":
+        finance_url = "https://tushare.pro/document/2?doc_id=79"
     for category in ("growth", "safety", "business"):
         if latest:
             source("财务-" + category, category, f"{period} 财务指标", {"current": latest, "same_period_previous_year": previous},

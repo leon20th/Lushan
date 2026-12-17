@@ -26,7 +26,6 @@ from PPOFramework.kline_model.predict_registry import (
 	available_baseline_model_keys,
 	available_ppo_model_keys,
 	available_ppo_model_versions,
-	available_quality_model_keys,
 	available_scanned_model_keys,
 	normalize_ppo_model_key,
 	ppo_model_label,
@@ -36,7 +35,6 @@ from PPOFramework.kline_model.predict_registry import (
 from AshareData.utils.log_util import get_logger
 from env_setting import pick_device
 from Lushan.pipelines.data import STATE_SEQ_LEN
-from Lushan.pipelines.trade_quality import trade_quality_scores
 
 logger = get_logger("Lushan.pipelines.predict")
 
@@ -52,11 +50,6 @@ def available_machine_baseline_keys() -> list[str]:
 def available_machine_scanned_keys() -> list[str]:
 	"""models/ 目录扫描发现的模型（实盘工具栏「目前」源）。"""
 	return available_scanned_model_keys()
-
-
-def available_machine_quality_keys() -> list[str]:
-	"""交易审美分系列（params 带 trade_score_coef>0，ts2/tso 目录）。"""
-	return available_quality_model_keys()
 
 
 def available_machine_single_stock_keys() -> list[str]:
@@ -616,8 +609,6 @@ def run_live_prediction(machine, store, data, model_key: str, start_date: str, e
 					"probs": dict(op.get("raw_action_probabilities") or op.get("action_probabilities") or {}),
 					})
 
-				# 每笔平仓交易结算质量分（形状分−持有桶中心，与训练 reward 同公式）
-				q_total, q_n = trade_quality_scores(history)
 
 				stock_records[code] = {
 					"name": name,
@@ -632,8 +623,6 @@ def run_live_prediction(machine, store, data, model_key: str, start_date: str, e
 					"last_action": last_op.get("action", "observe"),
 					"last_action_probs": {k: float(v) for k, v in last_probs.items()},
 					"last_step_return": float(last_op.get("step_return", 0.0)),
-					"quality_score": q_total,
-					"quality_trades": q_n,
 					"carry_state": new_carry,
 					"history": history,
 				}
@@ -822,9 +811,6 @@ def _portfolio_ledger_to_records(ledger: dict, data,
 				   if first_int is None or int(h.get("date_int") or 0) < first_int]
 			records[code]["history"] = old + s["history"]
 			records[code]["trade_count"] = int(p.get("trade_count") or 0) + int(s["count"])
-		q_total, q_n = trade_quality_scores(records[code]["history"])
-		records[code]["quality_score"] = q_total
-		records[code]["quality_trades"] = q_n
 	return records
 
 
@@ -904,10 +890,6 @@ def run_live_prediction_portfolio(machine, store, data, model_key: str,
 	summary = _sanitize_portfolio_summary(result.get("summary") or {})
 	records = _portfolio_ledger_to_records(
 		ledger, data, prev=prev_records if initial_book else None)
-	_port_q = sum(float(r.get("quality_score") or 0.0) for r in records.values())
-	_port_n = sum(int(r.get("quality_trades") or 0) for r in records.values())
-	summary["port_quality_score"] = _port_q
-	summary["port_quality_trades"] = _port_n
 	extra_meta = {
 		"mode": "portfolio",
 		"portfolio": summary,
@@ -959,7 +941,7 @@ def run_live_prediction_flat(machine, store, data, model_key: str, record_key: s
 	实现 = 一次连续 rollout + `flat_daily=True`（决策内核 `_eval_days` 每决策日重置账户），
 	代码完全复用连续回放（已对拍逐位等价：单票/组合双口径 4901 票 0 字段差）。
 	history/trade_count 跨日累计（区间内旧条目替换、区间外保留）；position/last_action
-	取各票最后出现日（末 op），terminal_return/nav/last_trade_return/quality_* 置 0/平价——
+	取各票最后出现日（末 op），terminal_return/nav/last_trade_return 置 0/平价——
 	与「第二天不考虑前一天，都是按空仓算」一致。
 	"""
 	from bisect import bisect_left, bisect_right
@@ -1032,7 +1014,7 @@ def run_live_prediction_flat(machine, store, data, model_key: str, record_key: s
 			"name": data.stock_code_to_name(code) or existing.get(code, {}).get("name", ""),
 			"position": 0, "terminal_return": 0.0, "nav": 1.0, "trade_count": 0,
 			"last_trade_return": 0.0, "last_action": "observe", "last_action_probs": {},
-			"last_step_return": 0.0, "quality_score": 0.0, "quality_trades": 0,
+			"last_step_return": 0.0,
 			"history": []})
 		rec["position"] = pos
 		rec["last_action"] = act

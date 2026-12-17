@@ -27,7 +27,7 @@ from Lushan.app.live.sidebar import LiveSidebarMixin
 from Lushan.app.live.sync import LiveSyncMixin
 from Lushan.app.live.table import LiveTableMixin
 from Lushan.app.live.table_menu import LiveTableMenuMixin
-from Lushan.app.live.terminal import LiveTerminalMixin
+from Lushan.services.tasks import tasks_for
 from Lushan.pipelines.predict import (
 	available_machine_model_keys, available_machine_versions,
 	available_machine_baseline_keys, available_machine_scanned_keys)
@@ -35,7 +35,7 @@ from Lushan.pipelines.predict import (
 logger = get_logger("Lushan.live.tab")
 
 
-class LiveTab(LiveSidebarMixin, LiveTableMixin, LiveFiltersMixin, LiveTableMenuMixin, LiveTerminalMixin, LiveSyncMixin, LivePredictMixin):
+class LiveTab(LiveSidebarMixin, LiveTableMixin, LiveFiltersMixin, LiveTableMenuMixin, LiveSyncMixin, LivePredictMixin):
 	"""实盘 tab: shows model live trading predictions."""
 
 	def __init__(self, parent: tk.Frame, app):
@@ -79,10 +79,8 @@ class LiveTab(LiveSidebarMixin, LiveTableMixin, LiveFiltersMixin, LiveTableMenuM
 		self._select_open = False                          # 浮层当前是否展开
 		self._select_bound = False                         # 全局点击/Esc 绑定只挂一次
 		self._build_ui()
-		# Task runner（菜单化工具栏后无按钮锚点；进度走状态栏 + 终端面板）。
-		self._market_runner = TaskRunner(
-			button_text="更新行情数据",
-			term_panel=self, status_var=self.status_var, root=self.app.root)
+		self._tasks = tasks_for(self.app)
+		self._market_runner = TaskRunner(self._tasks, self.app.root, self.status_var)
 		# Prediction state (managed independently of TaskRunner).
 		self._prediction_running = False
 		self._prediction_cancel: Optional[threading.Event] = None
@@ -173,7 +171,9 @@ class LiveTab(LiveSidebarMixin, LiveTableMixin, LiveFiltersMixin, LiveTableMenuM
 
 		self._build_sidebar(main_area)
 		self._build_table(main_area, col_defs=[("__select__", "选择", 64)] + DEFAULT_COLS)
-		self._build_terminal_panel()
+
+		from Lushan.ui.hover_kline import StockHoverKline
+		self._price_preview = StockHoverKline(self.parent, self._data_canvas, self.store, self._record_key)
 
 		# 题材池子页面（融合进实盘页）：默认隐藏，点顶部「题材池」按钮切换。
 		# 懒建（2026-12-13）：首次切到题材池才构建 ThemePoolTab——它的构造 + 后台
@@ -199,8 +199,6 @@ class LiveTab(LiveSidebarMixin, LiveTableMixin, LiveFiltersMixin, LiveTableMenuM
 			hover_color=CTkColors.BTN_PRIMARY_HOVER if on else CTkColors.CARD_BG)
 		if on:
 			self._main_paned.pack_forget()
-			if self._term_visible:
-				self._term_frame.pack_forget()
 			self._theme_container.pack(fill=BOTH, expand=True)
 			if self._theme_view is None:
 				from Lushan.app.theme_pool.tab import ThemePoolTab
@@ -209,8 +207,6 @@ class LiveTab(LiveSidebarMixin, LiveTableMixin, LiveFiltersMixin, LiveTableMenuM
 		else:
 			self._theme_container.pack_forget()
 			self._main_paned.pack(fill=BOTH, expand=True, pady=(0, 10))
-			if self._term_visible:
-				self._term_frame.pack(side=BOTTOM, fill=X, pady=(0, 4))
 
 	def _toggle_theme_view(self):
 		"""「题材池」按钮：股票列表 ⇄ 题材子页。"""
@@ -264,6 +260,8 @@ class LiveTab(LiveSidebarMixin, LiveTableMixin, LiveFiltersMixin, LiveTableMenuM
 	def _toolbar_menu_items(self) -> list:
 		"""菜单项（None=分隔线）；运行中对应项变成「终止…」。"""
 		return [
+			("任务进度总览", lambda: self._tasks.show(self.app.root)),
+			(None, None),
 			("刷新", self._on_refresh_clicked),
 			("终止更新实盘" if self._prediction_running else "更新实盘",
 			 self._on_update_clicked),
@@ -591,7 +589,7 @@ class LiveTab(LiveSidebarMixin, LiveTableMixin, LiveFiltersMixin, LiveTableMenuM
 	def _migrate_legacy_buckets(self):
 		"""旧无口径后缀的记录桶 → 当前口径桶（一次性改名，记录全保留、不清空）。"""
 		if getattr(self, "_skip_migrate", False):
-			return   # 配置尚未定型（如质量分 tab 的 super().__init__ 阶段）不迁移
+			return   # 配置尚未定型不迁移
 		key = self._current_model_key or self.app.machine.model_key or ""
 		if not key:
 			return
@@ -658,7 +656,6 @@ class LiveTab(LiveSidebarMixin, LiveTableMixin, LiveFiltersMixin, LiveTableMenuM
 				f"({_f(p.get('port_total_return')) * 100:+.2f}%) · 超额 {_f(p.get('port_excess_ret')) * 100:+.2f}% · "
 				f"回撤 {_f(p.get('port_max_dd')) * 100:.1f}% · 现金 {_f(p.get('port_cash_frac')) * 100:.0f}% · "
 				f"买 {_f(p.get('port_buys')):.0f} / 卖 {_f(p.get('port_sells')):.0f} · "
-				f"质量分 {_f(p.get('port_quality_score')):+.2f}（{_f(p.get('port_quality_trades')):.0f}笔） · "
 				f"参与 {stats.get('traded', 0)} 只 / 全市场 {stats['n']} 只 · 持仓 {stats['held']}"
 			)
 			return
@@ -704,20 +701,36 @@ class LiveTab(LiveSidebarMixin, LiveTableMixin, LiveFiltersMixin, LiveTableMenuM
 		self.status_var.set("正在刷新数据…")
 		self.parent.update_idletasks()
 
+		job = self._tasks.start("刷新本地数据")
 		def _do_reload():
-			self.data.reload_all()
-			self.parent.after(0, self._on_refresh_done)
+			try:
+				self.data.reload_all()
+				self.parent.after(0, self._on_refresh_done, job)
+			except Exception as exc:
+				job.finish("失败", str(exc))
+				self.parent.after(0, self.status_var.set, f"刷新失败 {exc}")
 
 		threading.Thread(target=_do_reload, daemon=True).start()
 
-	def _on_refresh_done(self):
-		self._load_default_model(restore_page=True)
-		self.status_var.set("✓ 刷新完成")
+	def _on_refresh_done(self, job):
+		try:
+			self._load_default_model(restore_page=True)
+			self.status_var.set("✓ 刷新完成")
+			job.finish()
+		except Exception as exc:
+			job.finish("失败", str(exc))
+			self.status_var.set(f"刷新失败 {exc}")
 
 	def _get_current_filtered_stock_codes(self) -> list[str]:
 		"""Return stock codes currently visible after live tab filtering."""
 		return [row["code"] for row in self._table_rows
 				if isinstance(row, dict) and "code" in row]
+
+	def _open_limit_review(self):
+		from Lushan.app.live.limit_review import LimitReview
+		self._close_toolbar_menu()
+		self._close_select_panel()
+		self._review_page = LimitReview(self)
 
 	def _open_detail_for_stock(self, code: str, *, selected_codes=None):
 		"""Open detail view and select a specific stock."""
@@ -735,7 +748,7 @@ class LiveTab(LiveSidebarMixin, LiveTableMixin, LiveFiltersMixin, LiveTableMenuM
 			model_key=self._record_key(),
 			chart_theme_key=current_chart_theme_key(),
 			on_back=self._on_detail_back,
-			back_label="质量分列表" if self.__class__.__name__ == "QualityTab" else "实盘列表",
+			back_label="涨停复盘" if getattr(self, "_review_page", None) else "实盘列表",
 			initial_code=code,
 			filtered_stock_codes=selected_codes if selected_codes is not None else self._get_current_filtered_stock_codes(),
 			preserve_list_order=selected_codes is not None, list_order_label="所选股票顺序",
@@ -746,4 +759,6 @@ class LiveTab(LiveSidebarMixin, LiveTableMixin, LiveFiltersMixin, LiveTableMenuM
 	def _on_detail_back(self):
 		"""来源页面原位保留，返回只释放详情引用。"""
 		self._detail_view = None
+		if self._saved_table_state:
+			self._populate_treeview(restore_page=True)
 		self._saved_table_state = None

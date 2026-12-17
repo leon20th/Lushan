@@ -150,6 +150,12 @@ class ThemePoolTab(ThemeResearchMixin):
 		self._stock_table = StockTable(self._panel_list, on_double_click=self._open_stock_detail,
 			on_right_click=self._on_stock_right_click, selection_column=True)
 
+		from Lushan.ui.hover_kline import StockHoverKline
+		live = getattr(self.app, "live_tab", None)
+		if live:
+			self._price_preview = StockHoverKline(self.parent, self._stock_table._data_canvas,
+				live.store, live._record_key)
+
 		# 快讯面板（池级整体催化流）
 		self._build_news_panel(self._panel_news)
 		self._build_report_panel(self._panel_report)
@@ -170,6 +176,8 @@ class ThemePoolTab(ThemeResearchMixin):
 		for i in range(3):
 			cards.grid_columnconfigure(i, weight=1, uniform="leader")
 			card = LeaderCard(cards, i, LEADER_COLORS[i], lambda index=i: self._open_leader_detail(index))
+			if live:
+				self._price_preview.bind_value(card.change, lambda tile=card: tile.preview_target)
 			card.grid(row=0, column=i, sticky="nsew", padx=4)
 			self._leader_cards.append(card)
 		self._leader_hint = ctk.CTkLabel(self._panel_leader, text="",
@@ -515,6 +523,8 @@ class ThemePoolTab(ThemeResearchMixin):
 				card.grid()
 				code, sc, rank = rows[i]
 				market = market_rows.get(code, {})
+				card.preview_target = (dict(code=market["code"], name=nm.get(code, code))
+					if market.get("_day_change") is not None else None)
 				up, down = sup.get(code, []), sdn.get(code, [])
 				card.set_stock(code, nm.get(code, code), rank, market.get('_day_change'), market.get('day_status'),
 					up[-1] if len(up) else None, down[-1] if len(down) else None)
@@ -726,7 +736,7 @@ class ThemePoolTab(ThemeResearchMixin):
 		"""自选分类变更 → 通知实盘页侧栏刷新（本 tab 侧栏是池列表，无需动）。"""
 		live = getattr(self.app, "live_tab", None)
 		if live is not None:
-			live._refresh_sidebar_categories()
+			live._watchlists_changed()
 
 	def _set_live_rows(self):
 		"""表数据 = 实盘记录按当前选中池过滤（点池子 → 股票列表随之变化）。"""

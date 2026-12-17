@@ -182,7 +182,7 @@ class ResearchPanel(ctk.CTkFrame):
 
     def _open_menu(self, event=None):
         from Lushan.ui.action_popover import ActionPopover
-        busy = self.runner.state().get("running")
+        busy = self.runner.state(summary=True).get("running")
         menu = ActionPopover(self, self.menu_button, "报告操作", "基本面本地计算 · 联网研判按 DeepSeek 用量计费", event)
         if self.stock_only:
             menu.action("生成交易机会报告", lambda: self.start(codes=[self.stock_code]), enabled=not busy,
@@ -412,7 +412,7 @@ class ResearchPanel(ctk.CTkFrame):
                               label=("基本面检查与更新" if stock_kind == "fundamental" else "交易机会研究") if codes else "题材日报",
                               force=not getattr(self.app, "_report_only_missing", True) if force is None else force,
                               only_missing=getattr(self.app, "_report_only_missing", True) if force is None else False,
-                              concurrency=getattr(self.app, "_report_concurrency", 500))
+                              concurrency=1 if stock_kind == "fundamental" else getattr(self.app, "_report_concurrency", 500))
             self._version_pinned, self._preview_enabled = False, True
             self.model_key, self.pool_key = context["model_key"], context.get("pool_key")
             self.date_menu.set(datetime.now(CN_TZ).date().isoformat())
@@ -424,7 +424,7 @@ class ResearchPanel(ctk.CTkFrame):
                 self.subject = str(self.pool_key) if self.pool_key is not None else None
             self.version_menu.set("暂无版本")
             self.refresh()
-            self.status.configure(text=self.runner.state()["message"])
+            self.status.configure(text=self.runner.state(summary=True)["message"])
         except Exception as exc:
             self._notice = str(exc)
             self.status.configure(text=self._notice)
@@ -450,7 +450,7 @@ class ResearchPanel(ctk.CTkFrame):
         if not self.winfo_ismapped():
             self._poll_job = self.after(800, self._poll)
             return
-        state = self.runner.state()
+        state = self.runner.state(summary=True)
         signature = (state.get("running"), state.get("completed"), state.get("failed"), state.get("skipped"), state.get("started_at"))
         if signature != self._last_state and (not state.get("running") or time.monotonic() >= getattr(self, "_next_archive_refresh", 0)):
             self._next_archive_refresh = time.monotonic() + 5

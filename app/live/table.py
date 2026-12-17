@@ -14,6 +14,7 @@ class LiveTableMixin(StockTableMixin):
 	def _populate_treeview(self, restore_page: bool = False):
 		"""构建并展示实盘股票列表行（数据口径 = common.build_live_rows）。"""
 		if not self._current_model_key or not self.store.has_model(self._record_key()):
+			self._master_rows = []
 			self._table_rows = []
 			self._all_rows = []
 			self._page = 0
@@ -72,4 +73,4 @@ class LiveTableMixin(StockTableMixin):
 	def _append_add_row_if_needed(self):
 		"""Append a '+' sentinel row when viewing a custom watchlist."""
 		if self._is_custom_watchlist_active():
-			self._table_rows.append(_ADD_ROW_SENTINEL)
+			self._table_rows = [*self._table_rows, _ADD_ROW_SENTINEL]

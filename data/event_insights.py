@@ -71,13 +71,13 @@ def impact_band(row, snapshot):
     return prefix + str(level)
 
 
-def summarize(evidence):
+def summarize(evidence, *, engine=None):
     rows = list(evidence.get("news", []))
     for stock in evidence["snapshot"]["stocks"]:
         rows.extend(a for a in stock.get("announcements", []) if a.get("text"))
     if not rows:
         return
-    engine = annotate(rows, evidence["warnings"], semantic=True)
+    engine = engine or annotate(rows, evidence["warnings"], semantic=True)
     selected = []
     seen = set()
     for row in sorted(rows, key=lambda r: r["date"], reverse=True):
