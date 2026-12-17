@@ -1,0 +1,25 @@
+# Lushan（庐山 K线训练营）GUI 专属依赖 —— 只列 AshareData/requirements.txt 之外的增量。
+# 数据层依赖（numpy/pandas/pypinyin/torch/torchvision/tqdm 等）由 AshareData 侧提供，勿在此重复声明。
+# 与 AshareData 一致：只设下限，pip 按当前解释器自动选兼容版本。
+#
+# GUI
+customtkinter>=5.2
+matplotlib>=3.7
+#
+# 中文分词（股票名 / 题材检索）
+jieba>=0.42
+#
+# 高频 JSON（历史 / 缓存读写）
+orjson>=3.9
+# 题材分析报告：读取巨潮业绩公告 PDF 原文
+# 研报原生阅读视图：Markdown 结构与表格解析
+markdown-it-py>=3.0
+#
+# 模型推理链（Lushan → RegimeFramework/regime_models/.../predict_ppo_general）在导入期即需要：
+#   scikit-learn —— train.py 的 roc_auc_score（被该包 __init__ 连带导入）
+#   tensorboard  —— torch.utils.tensorboard
+scikit-learn>=1.4
+tensorboard>=2.16
+#
+# 测试（tests/ 下的用例依赖）
+pytest>=8.0
